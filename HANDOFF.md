@@ -9,9 +9,10 @@
 | 东西 | 位置 |
 |---|---|
 | 代码仓（远端） | `github.com/lplalbert/wmflow`（Public，main） |
-| 服务器工作副本 | `lpl2025@222.20.98.60:/home/lpl2025/lpl/wmflow`（**主要开发地**） |
+| 服务器 A（8-GPU 机, 5×3090 可见） | `ssh lpl2025@222.20.98.60`，副本 `/home/lpl2025/lpl/wmflow`，python `/data/miniconda_dir/envs/lpl/bin/python` |
+| 服务器 B（4-GPU 机, 4×3090） | `ssh lpl2025@222.20.97.93`，副本 `/home/lpl2025/lpl/wmflow`，python `~/miniconda3/envs/wm/bin/python`（`wmar` 环境 torch 2.4 也可用） |
 | 本地镜像 | `c:/Users/24976/Desktop/code/wmflow` |
-| webui 服务 | `http://222.20.98.60:7860`（无鉴权，**勿映射公网**） |
+| webui 服务 | A: `http://222.20.98.60:7860`；B: `http://222.20.97.93:7861`（均无鉴权，**勿映射公网**） |
 | 训练产出 | 仓库下 `runs/<框架>_<时间戳>/ckpt_epN.pt` |
 | 服务器数据集 | `/home/lpl2025/lpl/Datasets/`（DIV2K 900 图、document_ds 30000 图） |
 | 流水账 | 论文调研仓 `handoff/status.md`（wmflow 各条目，最新在下） |
@@ -127,6 +128,23 @@ custom_recipes/    # 运行时资产: 自定义配方 JSON (gitignore, 不随仓
     0..1）+ 指标对比表（final_ber 标注 val/train），旧 run 灰置；训练从运行→结束
     瞬间自动刷新列表。新测试 `tests/test_runs_list.py`，e2e 增 1 项（35 项）。
 
+16. **配方库扩到 10 个 + 传统算法基线（本轮）**：`recipes.py` 新增 rivagan / cin / udh /
+    pimog / sepmark / trustmark（连同 hidden/stegastamp/mbrs/videoseal 共 10 个），
+    每个都能 build + 前向 + 反传且两侧梯度非零；新增 `classic.py` 五个非学习算法
+    （lsb / dct_qim / dct_ss / dwt_dct_svd / dft_template），统一盲提取 encode/decode，
+    走同一套流水线/评测。新增 `model_zoo.py` 统一"模型来源解析"（ckpt 快照 > 混搭 spec >
+    配方 > 传统算法），webui 与评测共用一份优先级。
+17. **评测闭环（本轮）**：`evaluate.py` 批量评测引擎（模型 × 数据集 × 16 个攻击层 →
+    逐层 BER/±std/PSNR/SSIM/耗时 + 首图样本 + CSV），后台线程 + 进度 + 固定消息/固定
+    攻击随机流（同配置可复现）；`nodes_core` 攻击层从 5 个扩到 16 个（jpeg50/75/95、
+    crop、resize、rotate、brightness、gamma、median、moire、screen_shoot 屏摄近似）；
+    `train.py` 可微攻击同步增加 resize/brightness/moire/screen_shoot。
+18. **UI 闭环 + 结构直训（本轮）**：前端新增「评测」页签（模型来源/数据集浏览/攻击套件
+    预设/结果表+柱状图+CSV）；框架下拉改为后端下发（10 配方 + 5 传统算法 + 我的配方）；
+    积木链页新增「📌 暂存 enc/dec」→「用暂存结构训练 / 评测」，训练与评测都可直接用
+    内存里的结构（不必先存配方），ckpt 照旧存结构快照。新增 `wmflow/cli.py`
+    （`python -m wmflow.cli list|train|eval`）供两台服务器各起一条并行跑。
+
 ## 4. 操作手册
 
 ```bash
@@ -135,6 +153,14 @@ cd /home/lpl2025/lpl/wmflow
 bash scripts/webui.sh start|stop|restart|status 7860
 # 解释器自动挑 (WMFLOW_PY 优先 → /data/miniconda_dir/envs/lpl/bin/python → 系统
 # python3); 系统 python3 没 numpy, 显式 WMFLOW_PY 仍可强制
+# token 自动沿用 ~/.wmflow_webui_token (没有就生成一个), 重启不换 → 书签一直有效;
+# 启动日志会打出带 token 的完整链接。
+
+# 环境自愈 (torch 编译于 NumPy 1.x 而环境是 NumPy 2.x → "Numpy is not available")
+bash scripts/env_numpy1.sh --check   # 只检测
+bash scripts/env_numpy1.sh           # 检测 + 装隔离 numpy<2 到 ~/.wmflow_numpy1
+# test_all.sh / webui.sh 已自动 source 它, 一般不用手动跑。
+# 某台机器要放别处: WMFLOW_NUMPY1_DIR=/mnt/lpl/.wmdeps
 
 # WebUI 鉴权 (可选): 开启后 /api/* 需 ?token= 或 X-Wmflow-Token
 WMFLOW_WEBUI_TOKEN=secret bash scripts/webui.sh start 7860
@@ -145,6 +171,7 @@ WMFLOW_WEBUI_TOKEN=secret bash scripts/webui.sh start 7860
 # 本地: git add -A && git commit && git push origin main
 # 服务器: git fetch origin && git merge --ff-only origin/main
 #         bash scripts/webui.sh restart 7860   # fetch 与 merge 分开跑!
+# 或直推工作树 (服务器网络不好时): bash scripts/sync_two_servers.sh [test|webui]
 
 # 测试
 python tests/test_smoke.py && python tests/test_netspec.py && python tests/test_components.py && python tests/test_custom_recipes.py && python tests/test_train_custom.py && python tests/test_train_val.py && python tests/test_webui_auth.py
@@ -248,11 +275,70 @@ python tests/test_smoke.py && python tests/test_netspec.py && python tests/test_
 32. **`webui_index.html` 在 `wmflow/` 包内**：前端单文件已从仓库根移入包内
     （pyproject package-data 声明），`webui.py` 统一经 `read_index_html()` 读取——
     勿在仓库根重建同名文件或把路径硬编码回根目录，否则 Wheel 安装后首页 500。
-33. **run 指标只随 `history.json` 走，旧 run 自动降级**：训练指标按 run 落盘
+33. **JPEG 编解码不要再翻通道**：`cv2.imencode` 不认颜色语义，入参数组的通道 0/1/2
+    原样编码、`imdecode` 原样返回；曾经在解码后写 `out[:, :, ::-1]` 把 R/B 对调
+    （整图偏色，而 PSNR/BER 这类指标完全看不出来）。回归断言用**通道均值**：
+    `tests/test_classic.py::test_jpeg_layer_keeps_channels`。新增攻击层照此办理。
+34. **模型尺寸以结构为准，不是表单**：`RECIPES[fw]()` 自带固定尺寸（128），表单里的
+    `size` 只用于传统算法/无结构场景；`model_zoo.resolve()` 统一用
+    `enc.inputs["image"][1]` 覆盖表单值，否则会出现"按 64 造载体、按 128 建网"，
+    concat 直接因尺寸不齐崩掉。
+35. **评测与训练一样要固定随机流**：消息按 `seed+i`、攻击按 `seed+1000+i` 生成，
+    并**禁止**在评测里复用训练的 rng；否则同一模型两次评测 BER 不可比，
+    "多模型对比表"就失去意义。
+36. **run 指标只随 `history.json` 走，旧 run 自动降级**：训练指标按 run 落盘
     `runs/<run>/history.json`（原子写 tmp+replace，别直接 open('w') 防读方拿到
     半截文件）；`/api/runs_list` 对没有该文件的旧 run 只从最新 ckpt 抠摘要
     （weights_only + 缓存），前端灰置且不出曲线——新增对比类功能时保持这个
     降级约定，别假设所有 run 都有曲线数据。
+37. **服务器上 torch 与 NumPy 大版本必须配对**：`222.20.97.93` 的 `wm` 环境是
+    `torch 2.0.1+cu118`（编译于 NumPy 1.x）+ `numpy 2.2.6`，于是
+    `torch.from_numpy` / `tensor.numpy()` 抛 `RuntimeError: Numpy is not available`。
+    症状极有欺骗性：**纯 cv2/numpy 的测试全过**（classic、攻击层），凡是走
+    torch↔numpy 的（训练、评测、model_zoo 编解码、custom_recipes 的 run_demo）全挂，
+    而 `import torch` / `import numpy` 都正常，光看版本号或 import 成功判断不出来。
+    判定要用**真互操作**：`python -c "import numpy as np,torch;torch.from_numpy(np.zeros(2,dtype='float32'))"`。
+    修法见 `scripts/env_numpy1.sh`（装隔离 numpy<2 前置 PYTHONPATH，不动别人 conda 环境）；
+    `scripts/test_all.sh` 与 `scripts/webui.sh` 已自动 source。
+    另注意 cv2 4.13 声明 `numpy>=2`，但实测在 1.26 下 imencode/imdecode/cvtColor/resize 全正常。
+38. **服务器上可能残留上一版 webui 占着端口**：`scripts/webui.sh start` 只看
+    `$HOME/.wmflow_webui.pid`，pidfile 里没有但端口被 squat 时，新进程会静默启动失败
+    （bind 报错进 log）。重启前先 `curl 127.0.0.1:<port>/api/modules` 看是否已有服务，
+    再决定是 kill 旧 pid 还是换端口。
+39. **编码器输出层绝不能用 `conv_block`（ReLU）收尾** —— 这是"训练怎么都不收敛"的头号元凶。
+    `conv_block` = Conv→BN→ReLU，输出恒非负且被 BN 归一化，初始残差均值≈0.5，
+    叠到载体上就是**全图 +0.5 提亮并大量 clamp 到 1.0**（实测 PSNR 9.9dB），消息被
+    冲干净；ReLU 在零点梯度为 0，残差越小越学不动。症状是 **loss_img 一路降到 0.003
+    看着挺美，loss_msg 死钉在 ln2≈0.693、BER 恒等于 0.5**，跑多少轮都一样。
+    正确积木是 `residual_out`（Conv3x3，无 BN、无激活、小随机初始化）。
+40. **`residual_out` 的 `init_std` 不能设 0**：残差恒为 0 时第 0 步解码器看到的是
+    "没水印"的干净图，BCE 会把它推到"输出常数 0.5"，此后 dL_msg/d(残差)≈0，编码器
+    收不到消息梯度、只剩 loss_img 把残差往 0 压 → 解码器更没信号，**死锁**，300 步连
+    8 张图都过拟合不了。`init_std=0.02`（残差 RMS≈0.02、PSNR≈34dB）开局就有真实
+    信号，两侧才能一起往上走。对照实验（8 图 32²，随机消息）：`init_std=0` 1200 步
+    BER 仍 0.47；`0.02` 1200 步降到 0.22 且还在降。
+41. **验证集必须分块前向**：epoch 末 `enc(val_t)` 整批过网络，128² 全分辨率注意力 +
+    60 张一批 = 十几 GB，直接 CUDA OOM（且 OOM 发生在"第 1 个 epoch 结束"，看起来
+    像"刚开训就炸"）。已按训练 batch 大小切块，攻击随机流按块号派生保持可复现。
+42. **`nn.MultiheadAttention` 在特征图上显存是 O(N²)**：`trans_block` 作用在 64×64
+    特征图 = 4096 token，注意力矩阵 4096²×4 头×batch，bs=16 就要 4GB+。已改走
+    `F.scaled_dot_product_attention`（torch≥2.0 会选 memory-efficient 后端，不显式
+    落地 N×N），**参数仍存在 `self.attn` 里所以 state_dict 键名不变、老 ckpt 照样 load**。
+43. **大图数据集读取可能几分钟没有日志**：DIV2K 单张 2K PNG 解码 ~0.22s，600 张就是
+    ~2.2 分钟，期间日志一片空白，容易被误判为卡死。`load_dataset` 已加 `progress`
+    回调（每 10% 报一次），`/api/train_status` 能看到。
+44. **训练侧 `jpeg_approx` 的量纲错误是"抗攻击训练训不动"的真凶**：标准 JPEG 量化表
+    是 0–255 像素域的 DCT 系数量级，本框架图像是 0–1 浮点。直接 `coef/qtab` 后
+    `round`，DC 系数(~4)/16 → 0，**整幅图被量化成全黑**（实测输出 std=0），
+    解码器梯度从 5.5e-2 掉到 5.0e-3，BER 永远 0.5。必须 `xb*255 → DCT → 量化 →
+    IDCT → /255`；STE 的 backward 要绕开量化 (`out_q + (out_f - out_f.detach())`)。
+    实测修复后：120 epoch 带攻击训练 val_ber 0.52→0.01，真实 JPEG50 BER 0.0156。
+    回归断言在 `tests/test_train_attacks.py`（输出非全黑、失真随质量单调、梯度比例）。
+45. **`combo` 不能覆盖显式点名的攻击**：旧代码 `if "combo": picked = random.sample(...)`
+    直接把 `attacks=["jpeg_approx","combo"]` 里的 jpeg_approx 丢掉了。现在固定攻击
+    先入列，combo 再从**温和攻击池**补 1–2 种；`dropout/crop_resize` 的重 STE 梯度
+    会把编码器推向放大残差（实测 img loss 冲到 0.28 / PSNR 5.7dB 而 BER 仍 0.5），
+    要用就显式点名。
 
 ## 6. 未完成 / 下一步（按优先级候选）
 

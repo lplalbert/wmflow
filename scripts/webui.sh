@@ -20,6 +20,24 @@ pick_py() {
 }
 PY="$(pick_py)"
 
+# 环境自愈: torch 编译于 NumPy 1.x 而环境是 NumPy 2.x 时, webui 里所有
+# 编码/解码都会抛 "Numpy is not available"。这里把隔离的 numpy<2 前置到
+# PYTHONPATH, 且必须 export 才能被子进程 (webui.py) 继承。
+WMFLOW_PY="$PY" . "$DIR/scripts/env_numpy1.sh" >/dev/null 2>&1 || true
+
+# 访问令牌: 显式 WMFLOW_WEBUI_TOKEN 优先; 否则复用 ~/.wmflow_webui_token
+# (存在就沿用, 不存在就生成一个)。重启不会换 token, 书签里的链接一直有效。
+TOKENFILE="$HOME/.wmflow_webui_token"
+if [ -z "${WMFLOW_WEBUI_TOKEN:-}" ] && [ -f "$TOKENFILE" ]; then
+  WMFLOW_WEBUI_TOKEN="$(tr -d ' \r\n' < "$TOKENFILE")"
+fi
+if [ -z "${WMFLOW_WEBUI_TOKEN:-}" ]; then
+  WMFLOW_WEBUI_TOKEN="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-24)"
+  printf '%s\n' "$WMFLOW_WEBUI_TOKEN" > "$TOKENFILE"
+  chmod 600 "$TOKENFILE" 2>/dev/null || true
+fi
+export WMFLOW_WEBUI_TOKEN
+
 case "${1:-status}" in
   start)
     if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
@@ -31,6 +49,7 @@ case "${1:-status}" in
     sleep 2
     if kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
       echo "已启动 pid $(cat "$PIDFILE") 端口 $PORT (python: $PY)"
+      echo "本机访问: http://127.0.0.1:$PORT/?token=$WMFLOW_WEBUI_TOKEN"
     else
       echo "启动失败 (python: $PY), 看 $LOG"; tail -5 "$LOG"; exit 1
     fi

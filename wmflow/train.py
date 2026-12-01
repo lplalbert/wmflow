@@ -25,7 +25,8 @@ RUNS_DIR = os.path.join(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))), "runs")
 
 ATTACKS = ["none", "gaussian_noise", "blur", "jpeg_approx",
-           "crop_resize", "dropout", "combo"]
+           "crop_resize", "dropout", "resize", "brightness",
+           "moire", "screen_shoot", "combo"]
 
 
 # ---------------------------------------------------------------- 可微攻击
@@ -82,10 +83,19 @@ def atk_jpeg_approx(x, rng, quality=None):
         return (t.reshape(B * C, H // 8, W // 8, 8, 8)
                 .permute(0, 1, 3, 2, 4).reshape(B, C, H, W))
 
-    xb = blocks(x)
+    # 标准 JPEG 量化表的量纲是 0..255 像素域的 DCT 系数。本框架图像是 0..1
+    # 浮点, 必须先 *255 再 DCT/量化, 最后 /255 回来。否则 DC 系数只有 ~4,
+    # 除以 qtab[0,0]=16 后 round 成 0 → 整幅图被量化成全黑 (实测全 0),
+    # 带 JPEG 训练时解码器收到的全是黑图, 梯度≈0, BER 永远 0.5 (踩过)。
+    xb = blocks(x) * 255.0
     coef = D @ xb @ D.T
     coef = _ste_round(coef / qtab) * qtab
-    out = D.T @ coef @ D
+    out_q = (D.T @ coef @ D) / 255.0            # forward 要的: 真量化后的图
+    # 关键: STE 只让 forward 走量化值, backward 必须"绕过"量化本身。
+    # out_q + (out_f - out_f.detach()): forward = out_q ✓,
+    #   backward = d(out_q)≈0 + d(out_f) = 完整可微梯度 ✓
+    out_f = (D.T @ (D @ xb @ D.T) @ D) / 255.0  # 未量化, 可微
+    out = out_q + (out_f - out_f.detach())
     return unblocks(out).clamp(0, 1)
 
 
@@ -133,19 +143,71 @@ def atk_dropout(x, rng):
     return out
 
 
+def atk_resize(x, rng):
+    """缩小再放大 (重采样损耗, 对应"网络传输缩放")。"""
+    import torch.nn.functional as F
+    _, _, H, W = x.shape
+    s = float(rng.uniform(0.5, 0.85))
+    small = F.interpolate(x, size=(max(8, int(H * s)), max(8, int(W * s))),
+                          mode="bilinear", align_corners=False)
+    return F.interpolate(small, size=(H, W), mode="bilinear",
+                         align_corners=False).clamp(0, 1)
+
+
+def atk_brightness(x, rng):
+    """亮度/对比度扰动 (可微)。"""
+    g = float(rng.uniform(0.85, 1.15))
+    b = float(rng.uniform(-0.08, 0.08))
+    return (x * g + b).clamp(0, 1)
+
+
+def atk_moire(x, rng):
+    """摩尔纹 (可微): 叠加斜向正弦栅格, 模拟屏摄/拍摄的干涉条纹。"""
+    import torch
+    _, _, H, W = x.shape
+    amp = float(rng.uniform(0.008, 0.03))
+    freq = float(rng.uniform(0.25, 0.9))
+    th = float(rng.uniform(0, 3.1416))
+    yy = torch.arange(H, dtype=torch.float32, device=x.device)[:, None]
+    xx = torch.arange(W, dtype=torch.float32, device=x.device)[None, :]
+    pat = torch.sin(2 * 3.1415926 * freq *
+                    (np.cos(th) * xx + np.sin(th) * yy))
+    return (x + amp * pat[None, None]).clamp(0, 1)
+
+
+def atk_screen_shoot(x, rng):
+    """屏摄近似 (可微): 摩尔纹 → 模糊 → 伽马 → 噪声 (透视属不可微采样, 训练侧略去)。"""
+    import torch
+    x = atk_moire(x, rng)
+    x = atk_blur(x, rng)
+    g = float(rng.uniform(0.9, 1.15))
+    x = x.clamp(0, 1) ** g
+    return atk_gaussian_noise(x, rng)
+
+
 _ATOMIC = {"none": lambda x, r: x, "gaussian_noise": atk_gaussian_noise,
            "blur": atk_blur, "jpeg_approx": atk_jpeg_approx,
-           "crop_resize": atk_crop_resize, "dropout": atk_dropout}
+           "crop_resize": atk_crop_resize, "dropout": atk_dropout,
+           "resize": atk_resize, "brightness": atk_brightness,
+           "moire": atk_moire, "screen_shoot": atk_screen_shoot}
 
 
 def apply_attacks(x, attacks: List[str], rng: np.random.Generator):
     import random as _r
-    names = [a for a in attacks if a in _ATOMIC] or ["none"]
+    # 显式点名的攻击 (none 只是占位, 不进列表)
+    fixed = [a for a in attacks if a in _ATOMIC and a != "none"]
+    picked = list(fixed)
     if "combo" in attacks:
-        picked = _r.sample([a for a in _ATOMIC if a != "none"],
-                           k=int(rng.integers(1, 3)))
-    else:
-        picked = names
+        # combo = 在"温和"攻击里再随机挑 1~2 种。
+        # 不要把 dropout / crop_resize 这种重扰动塞进 combo: 它们的 STE 梯度
+        # 会把编码器推向"放大残差"的方向, 实测 lr=2e-3 时 loss_img 冲到 0.27
+        # (PSNR 5.7dB) 而 BER 仍 0.5, 训崩。想用这两种就显式点名。
+        pool = ["gaussian_noise", "blur", "resize", "brightness",
+                "moire", "jpeg_approx"]
+        n_pick = min(int(rng.integers(1, 3)), len(pool))
+        picked += _r.sample(pool, k=n_pick)
+    if not picked:
+        picked = ["none"]
     for name in picked:
         x = _ATOMIC[name](x, rng)
     return x, picked
@@ -183,8 +245,9 @@ def scan_dataset(path: str):
     return out
 
 
-def load_dataset(path: str, n: int, size: int, seed: int):
+def load_dataset(path: str, n: int, size: int, seed: int, progress=None):
     import cv2
+    say = progress or (lambda _m: None)
     files = sorted(f for f in glob.glob(os.path.join(path, "*"))
                    if os.path.splitext(f)[1].lower() in IMG_EXTS)
     if not files:
@@ -199,15 +262,20 @@ def load_dataset(path: str, n: int, size: int, seed: int):
     if n and n < len(files):
         idx = rng.choice(len(files), n, replace=False)
         files = sorted(files[i] for i in idx)
+    # 大图/慢盘上这一步可能要几分钟 (DIV2K 单张 ~5MB), 不报进度会像卡死
+    say(f"读取数据集: {len(files)} 张 → {size}² (目录 {path})")
     imgs = []
     kept = []
-    for f in files:
+    step = max(1, len(files) // 10)
+    for i, f in enumerate(files):
         img = cv2.imread(f, cv2.IMREAD_COLOR)
         if img is None:
             continue
         img = cv2.resize(img, (size, size))
         imgs.append(img[:, :, ::-1].astype(np.float32) / 255.0)
         kept.append(f)
+        if (i + 1) % step == 0:
+            say(f"  已读取 {i + 1}/{len(files)}")
     if not imgs:
         raise ValueError("没有可解码的图片")
     return np.stack(imgs), kept
@@ -282,6 +350,18 @@ def train(config: Dict[str, Any]):
         config["size"] = size_eff          # 配方尺寸优先, 下游一律用 config["size"]
         st.say(f"配方结构: {size_eff}² · {enc_spec.inputs['message'][0]}bit · "
                f"{meta.get('title', name)}")
+    elif config.get("enc_spec") and config.get("dec_spec"):
+        # 组装台当前结构直接开训: 不落盘配方也能训, 尺寸/消息长由结构决定
+        from .custom_recipes import align_decoder
+        enc_spec = NetSpec(config["enc_spec"])
+        dec_dict, _aligned = align_decoder(config["enc_spec"], config["dec_spec"])
+        dec_spec = NetSpec(dec_dict)
+        size_eff = int(enc_spec.inputs["image"][1])
+        config = dict(config)
+        config["size"] = size_eff
+        meta = {"title": "组装台当前结构"}
+        st.say(f"构建模型: 组装台结构 {size_eff}² · "
+               f"{enc_spec.inputs['message'][0]}bit")
     else:
         st.say(f"构建模型: {fw}")
         if config.get("msg_len"):
@@ -328,7 +408,8 @@ def train(config: Dict[str, Any]):
     st.say("梯度自检通过: encoder/decoder 两侧均有有限梯度")
 
     data, files = load_dataset(config["dataset_path"], int(config.get("n_images", 200)),
-                               int(config["size"]), int(config.get("seed", 0)))
+                               int(config["size"]), int(config.get("seed", 0)),
+                               progress=st.say)
     st.say(f"数据集: {len(files)} 张 (目录 {config['dataset_path']})")
     n = data.shape[0]
     data_t = torch.from_numpy(data).permute(0, 3, 1, 2).to(device)
@@ -427,13 +508,21 @@ def train(config: Dict[str, Any]):
         dec.eval()
         with torch.no_grad():
             n_val_eval = val_t.shape[0]
-            emb_v = (1 - strength) * val_t + strength * enc(
-                {"image": val_t, "message": val_bits})
-            atk_v, _ = apply_attacks(emb_v, attacks,
-                                     np.random.default_rng(val_seed))
-            logit_v = dec({"image": atk_v})
-            # bit_head 出 logits, BCEWithLogits 的判决边界是 0 (不是 0.5)
-            ber = float(((logit_v > 0).float() != val_bits).float().mean())
+            # 分块前向: 验证集整批过网络会把显存打爆 (128² 全分辨率注意力 +
+            # 60 张一批 = 十几 GB, 踩过); 按训练 batch 大小切, 显存与训练同量级。
+            # 攻击随机流按块号派生, 与"整批抽取"一样可复现。
+            err_sum = 0.0
+            for vi in range(0, n_val_eval, bs):
+                vb = val_bits[vi:vi + bs]
+                vs = val_t[vi:vi + bs]
+                emb_v = (1 - strength) * vs + strength * enc(
+                    {"image": vs, "message": vb})
+                atk_v, _ = apply_attacks(
+                    emb_v, attacks, np.random.default_rng(val_seed + vi))
+                logit_v = dec({"image": atk_v})
+                # bit_head 出 logits, BCEWithLogits 的判决边界是 0 (不是 0.5)
+                err_sum += float(((logit_v > 0).float() != vb).float().sum())
+            ber = err_sum / max(n_val_eval * msg_len, 1)
         enc.train()
         dec.train()
         rec = {"epoch": ep, "loss": round(ep_loss / steps_per, 5),
@@ -494,8 +583,13 @@ def start_training(config: Dict[str, Any]) -> str:
         try:
             train(config)
         except Exception as e:
-            STATE.error = str(e)
-            STATE.say(f"出错: {e}")
+            msg = str(e)
+            if "out of memory" in msg.lower():
+                # OOM 消息本身很长, 补一句能直接照做的建议 (用户通常不知道 bs 才是元凶)
+                msg += ("\n建议: 把 batch 调小 (显存 ≈ batch 线性), 或换更大显存的卡; "
+                        "全分辨率注意力的配方 (如 rivagan) 尤其吃显存。")
+            STATE.error = msg
+            STATE.say(f"出错: {msg}")
         finally:
             STATE.running = False
 

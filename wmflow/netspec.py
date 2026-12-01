@@ -291,11 +291,93 @@ class NetSpec:
               "patch 逐项套用 (参数自动重适配); 也可用 replace_type 换积木。"]
         return "\n".join(L)
 
+    # ------------------------------------------------------------------ 结构编辑
+    def _refresh_index(self) -> None:
+        self._by_id = {m["id"]: m for m in self.modules}
+
+    def _unique_id(self, base: str = "m") -> str:
+        i = 0
+        while True:
+            i += 1
+            cid = f"{base}{i}"
+            if cid not in self._by_id:
+                return cid
+
+    def insert_after(self, ref_id: str, mtype: str,
+                     params: Optional[Dict[str, Any]] = None,
+                     new_id: Optional[str] = None) -> "NetSpec":
+        """在 ref_id 之后插入一个新积木; ref 是输出节点时新积木接管输出。"""
+        if ref_id not in self._by_id:
+            raise NetSpecError(f"insert_after: 未知模块 id '{ref_id}'")
+        if mtype not in MODULES:
+            raise NetSpecError(f"insert_after: 未知积木 '{mtype}', 可用: {sorted(MODULES)}")
+        idx = next(i for i, m in enumerate(self.modules) if m["id"] == ref_id)
+        new_id = new_id or self._unique_id()
+        if new_id in self._by_id:
+            raise NetSpecError(f"insert_after: id '{new_id}' 已存在")
+        mod: Dict[str, Any] = {"id": new_id, "type": mtype}
+        if params:
+            mod["params"] = dict(params)
+        if self.output == ref_id:                  # 别让 output 悬空
+            self.output = new_id
+            self.spec["output"] = new_id
+        self.modules.insert(idx + 1, mod)
+        self._refresh_index()
+        return self
+
+    def remove(self, mid: str) -> "NetSpec":
+        """删除一个积木; 显式引用它的 from 回落到其前驱 (或首输入)。"""
+        if mid not in self._by_id:
+            raise NetSpecError(f"remove: 未知模块 id '{mid}'")
+        if len(self.modules) <= 1:
+            raise NetSpecError("不能删除唯一积木")
+        idx = next(i for i, m in enumerate(self.modules) if m["id"] == mid)
+        pred = self.modules[idx - 1]["id"] if idx > 0 else next(iter(self.inputs), None)
+        succ = self.modules[idx + 1]["id"] if idx + 1 < len(self.modules) else None
+        del self.modules[idx]
+        for m in self.modules:
+            frm = m.get("from")
+            if frm and mid in frm:
+                m["from"] = [pred if f == mid else f for f in frm]
+        if self.output == mid:
+            self.output = succ or pred
+            self.spec["output"] = succ or pred
+        self._refresh_index()
+        return self
+
+    def rewire(self, mid: str, frm: Sequence[str]) -> "NetSpec":
+        """改写某积木的显式输入 from (build 时校验形状)。"""
+        if mid not in self._by_id:
+            raise NetSpecError(f"rewire: 未知模块 id '{mid}'")
+        if not isinstance(frm, (list, tuple)) or not frm:
+            raise NetSpecError(f"rewire: from 须为非空列表, 实得 {frm!r}")
+        self._by_id[mid]["from"] = list(frm)
+        return self
+
     # ------------------------------------------------------------------ 补丁
     def apply_patch(self, patch: List[Dict[str, Any]]) -> "NetSpec":
-        """套用 LLM/人工补丁, 返回新 NetSpec (含自动重适配, validate 兜底)。"""
+        """套用 LLM/人工补丁, 返回新 NetSpec (含自动重适配, build 兜底)。
+
+        每项三种形态:
+          - 结构操作: {"op": "insert_after", "id": ref, "type": t, "params": {...}}
+                      {"op": "remove", "id": ref}
+                      {"op": "rewire", "id": ref, "from": [...]}
+          - 换积木/改参/改接线 (无 op): {"id": ref, "replace_type": t, "params": {...},
+                                          "from": [...]}
+        """
         new = NetSpec(copy.deepcopy(self.spec))
         for item in patch:
+            op = item.get("op")
+            if op == "insert_after":
+                new.insert_after(item["id"], item["type"],
+                                 item.get("params"), item.get("new_id"))
+                continue
+            if op == "remove":
+                new.remove(item["id"])
+                continue
+            if op == "rewire":
+                new.rewire(item["id"], item["from"])
+                continue
             mid = item.get("id")
             if mid not in new._by_id:
                 raise NetSpecError(f"patch: 未知模块 id '{mid}'")
@@ -307,6 +389,8 @@ class NetSpec:
                 mod["type"] = t
             if "params" in item:
                 mod.setdefault("params", {}).update(item["params"])
+            if "from" in item:
+                new.rewire(mid, item["from"])
         # 兜底: 必须还能 build (自动适配在此重算)
         new.build()
         return new

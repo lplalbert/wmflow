@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wmflow · 水印科研工作台 — 节点图工作流引擎</title>
+<meta name="description" content="wmflow：水印嵌入 / 攻击 / 提取 / 评测的节点图工作流引擎，开源、可复现、可组合。本页内置浏览器端 LSB 水印演示，30 秒体验完整研究闭环。">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">▣</span>
+    <span class="brand-name">wmflow</span>
+    <span class="brand-sub">水印科研工作台</span>
+  </div>
+  <nav class="nav">
+    <a href="#demo">现场演示</a>
+    <a href="#why">为什么做</a>
+    <a href="#capabilities">核心能力</a>
+    <a href="#pipeline">研究闭环</a>
+    <a href="#built">用 Qoder 造</a>
+  </nav>
+  <div class="top-actions">
+    <a class="link" href="https://github.com/lplalbert/wmflow" target="_blank" rel="noopener">GitHub</a>
+    <a class="link" href="https://gitcode.com/lplalbert/wmflow" target="_blank" rel="noopener">GitCode</a>
+  </div>
+</header>
+
+<main>
+
+<section class="hero" id="demo">
+  <div class="hero-copy">
+    <p class="eyebrow">StudyHack · 垂直场景科研 Copilot</p>
+    <h1>把水印实验做成<br><em>可拼、可换、可复现</em>的节点图</h1>
+    <p class="lede">wmflow 是水印嵌入 / 攻击 / 提取 / 评测的节点图工作流引擎：工作流就是一份 JSON，实验可复现、可组合、可缓存重放。右侧演示是同一套 4 步研究闭环的浏览器版本——先动手，再看全貌。</p>
+    <ul class="stats">
+      <li><strong>12</strong><span>核心节点</span></li>
+      <li><strong>4</strong><span>内置配方</span></li>
+      <li><strong>8</strong><span>套自动化测试</span></li>
+      <li><strong>35</strong><span>项端到端点测</span></li>
+    </ul>
+  </div>
+
+  <div class="workbench" id="workbench">
+    <div class="wb-head">
+      <span class="wb-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span class="wb-title">LSB 水印演示 · 完整研究闭环</span>
+      <span class="wb-badge">纯浏览器 · 零后端</span>
+    </div>
+    <div class="wb-body">
+      <div class="wb-col">
+        <label class="wb-label" for="covers">① 载体图（256×256，可上传）</label>
+        <div class="covers" id="covers" role="listbox" aria-label="载体图选择"></div>
+        <label class="upload" for="coverFile">上传图片</label>
+        <input type="file" id="coverFile" accept="image/*" hidden>
+
+        <label class="wb-label" for="msg">② 消息（≤8 字符 → 64 bit）</label>
+        <input id="msg" class="input" value="wmflow!" maxlength="8" spellcheck="false" autocomplete="off">
+
+        <label class="wb-label" for="attacks">③ 攻击（提取前施加）</label>
+        <div class="attacks" id="attacks">
+          <button type="button" data-attack="none" class="chip active">无攻击</button>
+          <button type="button" data-attack="noise" class="chip">高斯噪声</button>
+          <button type="button" data-attack="jpeg" class="chip">JPEG q75</button>
+          <button type="button" data-attack="crop" class="chip">裁剪缩放</button>
+          <button type="button" data-attack="blur" class="chip">高斯模糊</button>
+        </div>
+
+        <button type="button" id="run" class="btn primary">▶ 运行流程</button>
+        <p class="hint">改动任意输入会自动重跑；攻击越强，BER 越高。</p>
+      </div>
+
+      <div class="wb-col results">
+        <div class="stages">
+          <figure><canvas id="cvCover" width="256" height="256"></canvas><figcaption>封面载体</figcaption></figure>
+          <figure><canvas id="cvEmbed" width="256" height="256"></canvas><figcaption>嵌入水印</figcaption></figure>
+          <figure><canvas id="cvAttack" width="256" height="256"></canvas><figcaption id="attackName">攻击后</figcaption></figure>
+        </div>
+        <div class="metrics">
+          <div class="metric"><span class="m-val" id="mBer">—</span><span class="m-key">BER（越低越好）</span></div>
+          <div class="metric"><span class="m-val" id="mBits">—</span><span class="m-key">bit 错误 / 64</span></div>
+          <div class="metric"><span class="m-val" id="mPsnr">—</span><span class="m-key">PSNR 嵌入 dB</span></div>
+          <div class="metric"><span class="m-val" id="mPsnrAtk">—</span><span class="m-key">PSNR 攻击 dB</span></div>
+        </div>
+        <div class="decode">
+          <span class="wb-label">④ 提取消息（绿=对 · 红=错）</span>
+          <div class="bitgrid" id="bitgrid" aria-label="64 bit 提取结果"></div>
+          <div class="extracted">提取文本：<span id="extractedText"></span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="why">
+  <h2>为什么做：论文级水印研究的三个真实痛点</h2>
+  <div class="pain-grid">
+    <div class="pain card">
+      <h3>结构只能“文字对照”</h3>
+      <p>复现 HiDDeN / StegaStamp 时，网络结构藏在论文叙述里，逐层核对费时又易错。</p>
+      <span class="fix">模块级结构对照：积木化 NetSpec，差异逐条注明</span>
+    </div>
+    <div class="pain card">
+      <h3>口径一错，结论作废</h3>
+      <p>BER 判决阈值、eval() 模式、验证集切分——任何一个口径偏差都会让整轮训练白跑。</p>
+      <span class="fix">logit&gt;0 统一判决、开训前梯度自检、val_ratio 切分</span>
+    </div>
+    <div class="pain card">
+      <h3>多轮实验对不起来</h3>
+      <p>每轮训练一条曲线散落在日志里，想对比“哪个配方更强”还得手动搬数据。</p>
+      <span class="fix">history.json 逐轮落盘，loss/BER 曲线叠加对比</span>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="capabilities">
+  <h2>核心能力：真实界面截图</h2>
+  <div class="shot-grid">
+    <figure class="shot card">
+      <img src="shots/webui-main.png" alt="wmflow WebUI 节点流水线界面" loading="lazy">
+      <figcaption><strong>节点图流水线</strong>：类型检查 + 输入签名缓存，未变子图不重算；错线直接拒。</figcaption>
+    </figure>
+    <figure class="shot card">
+      <img src="shots/webui-blocks.png" alt="积木组件库与组装台界面" loading="lazy">
+      <figcaption><strong>积木组件库</strong>：模块级搭积木，换 type 即换模块，通道不符自动插 adapter。</figcaption>
+    </figure>
+    <figure class="shot card">
+      <img src="shots/webui-train.png" alt="训练面板 loss/BER 曲线界面" loading="lazy">
+      <figcaption><strong>训练面板</strong>：自定义配方进训练，loss/BER 曲线实时刷新。</figcaption>
+    </figure>
+    <figure class="shot card">
+      <img src="shots/webui-cmp.png" alt="多 run 指标对比界面" loading="lazy">
+      <figcaption><strong>多 run 对比</strong>：跨 run 汇总历史指标，曲线叠加 + 指标表。</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="section" id="pipeline">
+  <h2>研究闭环：一张 JSON 描述整次实验</h2>
+  <div class="pipe">
+    <div class="pipe-step">嵌入<span>Embed</span></div>
+    <span class="pipe-arrow" aria-hidden="true">→</span>
+    <div class="pipe-step">攻击<span>NoiseLayer</span></div>
+    <span class="pipe-arrow" aria-hidden="true">→</span>
+    <div class="pipe-step">提取<span>Decode</span></div>
+    <span class="pipe-arrow" aria-hidden="true">→</span>
+    <div class="pipe-step">评测<span>BER / PSNR</span></div>
+    <span class="pipe-arrow" aria-hidden="true">→</span>
+    <div class="pipe-step">报告<span>report.json</span></div>
+  </div>
+  <pre class="code card"><code>{
+  "3": { "class_type": "WMModelLoader", "inputs": { "framework": "hidden" } },
+  "4": { "class_type": "Embed", "inputs": { "model": ["3", 0], "cover": ["1", 0], "message": ["2", 0], "strength": 0.05 } },
+  "5": { "class_type": "NoiseLayer", "inputs": { "image": ["4", 0], "layer": "noise" } },
+  "6": { "class_type": "Decode", "inputs": { "model": ["3", 0], "image": ["5", 0] } },
+  "7": { "class_type": "BERCompare", "inputs": { "expected": ["2", 0], "actual": ["6", 0] } }
+}</code></pre>
+  <p class="muted">每个节点的输入要么是字面量，要么是 <code>["节点id", 槽位]</code> 连线；扫参只需外层 driver 一条 <code>--set</code>。种子记账 + 逐节点缓存键全部落进 report.json。</p>
+</section>
+
+<section class="section" id="built">
+  <h2>怎么用 Qoder 做出来</h2>
+  <ol class="steps">
+    <li><strong>设计</strong>：与 Qoder 对话完成 ComfyUI 工作流模式调研，确定 clean-room 自研路线（避免 GPL 传染）。</li>
+    <li><strong>引擎</strong>：Qoder 实现类型化节点契约 + 拓扑执行 + 环检测 + 输入签名缓存，工作流即 JSON。</li>
+    <li><strong>产品化</strong>：Qoder 写出零依赖 WebUI、单文件 SPA、积木组装台、训练面板与 35 项端到端点测。</li>
+    <li><strong>发布</strong>：本页由 Qoder 构建并部署到 Qoder Sites，演示与文档一体。</li>
+  </ol>
+  <p class="muted">仓库全程由 Qoder 迭代：git 提交、CI 门禁、四端同步（本地 / 服务器 / GitHub / GitCode）均由对话驱动。</p>
+</section>
+
+</main>
+
+<footer class="footer">
+  <div>
+    <strong>wmflow</strong> · MIT License · 仅供研究与教学使用
+    <span class="footer-links">
+      <a href="https://github.com/lplalbert/wmflow" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://gitcode.com/lplalbert/wmflow" target="_blank" rel="noopener">GitCode</a>
+    </span>
+  </div>
+  <p>本页 LSB 演示为浏览器端教学实现；完整引擎（含 4 个论文配方与训练）见仓库。</p>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

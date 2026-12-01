@@ -38,6 +38,7 @@ torch = ["torch>=2.0"]
 dev = ["pytest>=7"]
 
 [project.scripts]
+wmflow = "wmflow.cli:main"
 wmflow-run = "run:main"
 wmflow-prompt = "prompt_tool:main"
 wmflow-webui = "webui:main"

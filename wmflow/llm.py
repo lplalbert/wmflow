@@ -97,3 +97,96 @@ def call_llm(prompt: str, system: str = "", timeout: int = 120) -> str:
     with urllib.request.urlopen(req, timeout=timeout) as r:
         d = json.load(r)
     return d["choices"][0]["message"]["content"]
+
+
+# ---------------------------------------------------------------------------
+# Agent: 自然语言 → 结构化动作 (改网络 / 新增积木)
+# ---------------------------------------------------------------------------
+MODULE_CONTRACT = (
+    "新增自定义积木的契约 (module.source 必须严格遵守):\n"
+    "  def build(in_shapes, **params) -> (nn.Module, out_shapes)\n"
+    "  - in_shapes 是输入形状列表 [(C,H,W), ...]; 消息类 1D 输入是 [(L,)]\n"
+    "  - 返回 (torch.nn.Module 实例, [单一输出形状]), 输出形状也用 (C,H,W) 或 (L,) 表示\n"
+    "  - n_inputs==1 时 forward 收单个张量; n_inputs==2 时收一个张量列表 (同 concat/residual_add)\n"
+    "  - 带 auto:true 的参数 (如 in_ch/ch/out_ch) 必须在函数里写回退: 如 ch = ch or c\n"
+    "  - source 里可用 torch / nn / F / math, 不要写顶层 import os/sys 之外的重副作用\n"
+    "  - 给出 smoke_in 供校验: 卷积类给 [[16,32,32]], 消息头类给 [[30]]\n"
+)
+
+
+def agent_prompt(instruction: str, spec: Optional[NetSpec] = None,
+                 extra_context: str = "") -> str:
+    """Agent 主 prompt: 模块目录 + (可选) 当前网络 + 指令 → 输出 JSON 动作。"""
+    from .modules import MODULES as _MODULES
+    L: List[str] = []
+    L.append("# 你是 wmflow 水印网络的架构助手")
+    L.append("你的任务是执行用户用自然语言下达的修改指令。你可以做两类动作, "
+             "也可一次做多步 (先新增积木, 再把新积木插入网络):")
+    L.append("")
+    L.append("## 可用积木目录 (全部已注册模块)")
+    for name in sorted(_MODULES):
+        L.append(_MODULES[name].describe())
+    L.append("")
+    if spec is not None:
+        L.append("## 当前网络结构")
+        L.append(spec.render_prompt())
+        L.append("")
+    if extra_context:
+        L.append(extra_context)
+        L.append("")
+    L.append("## 用户指令")
+    L.append(instruction)
+    L.append("")
+    L.append("## 输出格式 (只输出一个 JSON, 包在 ```json 围栏里, 不要输出别的)")
+    L.append(json.dumps({
+        "summary": "一句话说明做了什么 (中文)",
+        "actions": [
+            {"kind": "patch",   # 修改当前网络: 直接给 apply_patch 的补丁列表
+             "patch": [
+                 {"op": "insert_after", "id": "r4", "type": "trans_block",
+                  "params": {}},
+                 {"id": "out", "replace_type": "bit_head", "params": {"msg_len": 30}},
+             ]},
+            {"kind": "module_add",  # 新增自定义积木
+             "module": {
+                 "name": "my_attn", "layers": "GAP→FC→...", "category": "attention",
+                 "n_inputs": 1,
+                 "params": {"ch": {"type": "int", "default": None, "auto": True}},
+                 "smoke_in": [[16, 32, 32]],
+                 "source": "def build(in_shapes, **params):\n    ...\n    return m, [(16,32,32)]",
+             }},
+        ],
+    }, ensure_ascii=False, indent=2))
+    L.append("")
+    L.append("规则:")
+    L.append("- patch 里的 op 支持 insert_after / remove / rewire, "
+             "或省略 op 直接 replace_type / params / from (与 apply_patch 一致)")
+    L.append("- 若指令只是问问题、无需修改, actions 给空数组并在 summary 里回答")
+    L.append("- 若需要新增积木并马上使用, 先 module_add 再 patch 引用其 name")
+    L.append(MODULE_CONTRACT)
+    return "\n".join(L)
+
+
+def parse_agent_response(text: str) -> Dict[str, Any]:
+    """解析 agent 回复 JSON → {summary, actions:[...]}。容忍围栏与杂文。"""
+    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
+    blob = m.group(1) if m else None
+    if blob is None:
+        m = re.search(r"\{.*\}", text, re.S)
+        blob = m.group(0) if m else None
+    if blob is None:
+        raise ValueError("回复中找不到 JSON")
+    d = json.loads(blob)
+    if not isinstance(d, dict):
+        raise ValueError(f"回复应为 JSON 对象, 实得 {type(d).__name__}")
+    actions = d.get("actions")
+    if actions is None:
+        # 允许直接给单个动作对象
+        actions = d.get("action")
+    if actions is None:
+        actions = []
+    if isinstance(actions, dict):
+        actions = [actions]
+    if not isinstance(actions, list):
+        raise ValueError(f"actions 应为列表, 实得 {type(actions).__name__}")
+    return {"summary": str(d.get("summary") or ""), "actions": actions}

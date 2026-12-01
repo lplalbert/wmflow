@@ -87,6 +87,9 @@
   /* 训练面板 */
   .train-grid { display:grid; grid-template-columns:1.1fr 1fr; gap:14px;
                 padding:14px; height:100%; overflow-y:auto; }
+  /* 评测面板 */
+  .eval-grid { display:grid; grid-template-columns:1.05fr 1fr; gap:14px;
+               padding:14px; height:100%; overflow-y:auto; }
   .card { background:var(--panel); border:1px solid var(--line); border-radius:10px;
           padding:12px 14px; }
   .card h3 { margin:0 0 10px; font-size:13px; color:var(--dim); font-weight:600; }
@@ -163,6 +166,7 @@
     <button id="view-pipe" class="on" onclick="setView('pipe')">流水线</button>
     <button id="view-blocks" onclick="setView('blocks')">积木链</button>
     <button id="view-train" onclick="setView('train')">训练</button>
+    <button id="view-eval" onclick="setView('eval')">评测</button>
   </div>
   <span class="sub">节点图 · 输入输出直视 · 服务器算力</span>
   <div style="flex:1"></div>
@@ -176,20 +180,9 @@
 
 <!-- ============ 流水线控制 ============ -->
 <div class="ctrl" id="ctrl-pipe">
-  <label>框架 <select id="fw" onchange="mixSpec=null">
-    <option value="lsb_toy">lsb_toy (真嵌入演示)</option>
-    <option value="hidden">hidden (HiDDeN)</option>
-    <option value="stegastamp">stegastamp</option>
-    <option value="mbrs">mbrs</option>
-    <option value="videoseal">videoseal</option>
-    <optgroup label="我的配方 (自定义)" id="fwCustom"></optgroup>
-  </select></label>
+  <label>框架 <select id="fw" onchange="mixSpec=null; onFwChange()"></select></label>
   <label>权重 <select id="ckpt"><option value="">未训练</option></select></label>
-  <label>退化层 <select id="layer">
-    <option value="none">none</option><option value="combo_builtin">combo_builtin</option>
-    <option value="jpeg">jpeg</option><option value="blur">blur</option>
-    <option value="noise">noise</option>
-  </select></label>
+  <label>退化层 <select id="layer" onchange="onLayerChange()"></select></label>
   <label>转码 <select id="preset">
     <option value="none">none</option><option value="wechat_lite">wechat_lite</option>
     <option value="chroma420">chroma420</option><option value="jpeg75">jpeg75</option>
@@ -201,6 +194,14 @@
   <label>载体图 <input id="cover" type="file" accept="image/*" style="width:170px"></label>
   <button class="primary" onclick="runDemo()">▶ 运行流水线</button>
   <span id="pipeStatus" class="status"></span>
+</div>
+
+<!-- ============ 评测控制 ============ -->
+<div class="ctrl" id="ctrl-eval" style="display:none">
+  <label>开始评测 <button class="primary" onclick="evalStart()">▶ 评测</button></label>
+  <label>停止 <button class="danger" onclick="evalStop()">■</button></label>
+  <label>导出 <button onclick="evalCsv()">CSV</button></label>
+  <span id="evalStatus" class="status"></span>
 </div>
 
 <!-- ============ 积木链控制 ============ -->
@@ -215,9 +216,12 @@
   <button onclick="runTrace()">▶ 逐积木追踪</button>
   <button onclick="benchClear()">清空组装台</button>
   <button onclick="openSaveRecipe()">💾 存为配方</button>
+  <button onclick="stageSide('enc')">📌 暂存 enc</button>
+  <button onclick="stageSide('dec')">📌 暂存 dec</button>
   <span style="width:12px"></span>
   <button onclick="benchPipe('enc')">▶ 作为 enc 跑流水线</button>
   <button onclick="benchPipe('dec')">▶ 作为 dec 跑流水线</button>
+  <button onclick="benchTrain()">▶ 用暂存结构训练</button>
   <span id="blockStatus" class="status"></span>
   <div class="legend" style="margin-left:auto">
     <span><b style="background:#e0a33e"></b>message 消息处理</span>
@@ -228,6 +232,7 @@
   </div>
 </div>
 <div class="bench-strip" id="benchStrip" style="display:none"></div>
+<div class="bench-strip" id="stageBar" style="display:none"></div>
 
 <div class="main">
   <div class="canvas-wrap" id="wrap">
@@ -261,11 +266,7 @@
         <div class="card">
           <h3>训练参数</h3>
           <div class="kv-form">
-            <label>框架</label><select id="tFw" onchange="onTrainFwChange()">
-              <option value="hidden">hidden</option>
-              <option value="stegastamp">stegastamp</option>
-              <option value="mbrs">mbrs</option>
-              <option value="videoseal">videoseal</option></select>
+            <label>框架</label><select id="tFw" onchange="onTrainFwChange()"></select>
             <label>结构</label><span id="tFwHint" class="caption">训练从零随机初始化权重</span>
             <label>epochs</label><input id="tEpochs" type="number" value="5" min="1">
             <label>batch_size</label><input id="tBatch" type="number" value="16" min="1">
@@ -325,12 +326,70 @@
         </div>
       </div>
     </div>
+    <!-- 评测面板 -->
+    <div class="eval-grid" id="evalPanel" style="display:none">
+      <div>
+        <div class="card">
+          <h3>模型来源</h3>
+          <div class="kv-form">
+            <label>来源</label>
+            <select id="evSrc" onchange="onEvalSrcChange()">
+              <option value="fw">内置框架 / 传统算法 / 我的配方</option>
+              <option value="ckpt">训练权重 (runs/)</option>
+              <option value="bench">组装台暂存结构 (enc+dec)</option>
+            </select>
+            <label>框架</label><select id="evFw"></select>
+            <label>权重</label><select id="evCkpt"><option value="">（未选）</option></select>
+            <label>strength</label><input id="evStrength" type="number" value="1.0" step="0.1">
+            <label>seed</label><input id="evSeed" type="number" value="0">
+          </div>
+          <div class="caption" id="evHint"></div>
+        </div>
+        <div class="card" style="margin-top:14px">
+          <h3>数据集 (留空 = 内置合成载体)</h3>
+          <div class="row">
+            <input id="evDs" style="flex:1" placeholder="/home/lpl2025/lpl/Datasets/DIV2K">
+            <button onclick="evScan()">扫描</button>
+            <button onclick="evUp()">上一级</button>
+          </div>
+          <div id="evDirs"></div>
+          <div class="kv-form" style="margin-top:10px">
+            <label>图片数量</label><input id="evN" type="number" value="12" min="1">
+            <label>图像尺寸</label><input id="evSize" type="number" value="128" step="32">
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <h3>攻击套件</h3>
+          <div class="row" id="evPresets"></div>
+          <div id="evLayers" style="max-height:160px;overflow:auto"></div>
+          <div class="caption">逐层统计 BER / PSNR / SSIM (消息与攻击随机流固定, 跨模型可比)</div>
+        </div>
+        <div class="card" style="margin-top:14px">
+          <h3>结果</h3>
+          <div class="pbar"><i id="evBar" style="width:0%"></i></div>
+          <div class="caption" id="evProg">未开始</div>
+          <svg id="evChart" width="100%" height="170" viewBox="0 0 320 170"
+               preserveAspectRatio="none" style="display:block;margin-top:8px"></svg>
+          <table class="hist" id="evTable"></table>
+          <div class="caption" id="evModel"></div>
+        </div>
+        <div class="card" style="margin-top:14px">
+          <h3>样本 (首图)</h3>
+          <div class="pvrow" id="evSamples"></div>
+          <div class="logbox" id="evLog" style="margin-top:8px">等待启动…</div>
+        </div>
+      </div>
+    </div>
   </div>
   <div class="side">
     <div class="tabs">
       <button id="tab-lib" class="on" onclick="setSide('lib')">组件库</button>
       <button id="tab-llm" onclick="setSide('llm')">LLM Prompt</button>
       <button id="tab-edit" onclick="setSide('edit')">节点编辑</button>
+      <button id="tab-mod" onclick="setSide('mod')">自定义积木</button>
+      <button id="tab-agent" onclick="setSide('agent')">Agent</button>
     </div>
     <div class="pane" id="pane-lib">
       <div class="status" style="margin-bottom:8px">
@@ -368,6 +427,45 @@
       <div class="status">点击积木链节点进行编辑 (换积木/改参数)</div>
       <div id="editBox"></div>
     </div>
+    <div class="pane" id="pane-mod" style="display:none">
+      <div class="status" style="margin-bottom:8px">
+        新增积木 = 名字 + 参数表 + 一段 PyTorch 构建代码 (契约见下方模板)。
+        注册前会编译 + 前向冒烟测试, 过了才落盘并进积木库。</div>
+      <div class="kv-form">
+        <label>名字</label><input id="mName" placeholder="my_attn">
+        <label>层描述</label><input id="mLayers" placeholder="Conv3x3→BN→ReLU">
+        <label>分类</label><input id="mCategory" value="custom">
+        <label>输入数</label><input id="mNinputs" type="number" value="1" min="1" max="2">
+        <label>smoke_in</label><input id="mSmoke" value="[[16,32,32]]">
+      </div>
+      <div class="row" style="margin-top:6px"><textarea id="mParams" rows="3"
+        placeholder='params (JSON): {"ch":{"type":"int","default":null,"auto":true}}'>{}</textarea></div>
+      <div class="row"><textarea id="mSource" rows="10"
+        placeholder="def build(in_shapes, **params):&#10;    c,h,w = in_shapes[0]&#10;    ch = params.get('ch') or c&#10;    m = nn.Sequential(nn.Conv2d(c,ch,3,1,1), nn.ReLU())&#10;    return m, [(ch,h,w)]"></textarea></div>
+      <div class="row">
+        <button class="primary" onclick="addCustomModule()">注册</button>
+        <button onclick="addCustomModule(true)">覆盖同名</button>
+        <span id="modStatus" class="status"></span>
+      </div>
+      <div class="caption" style="margin-bottom:8px">
+        契约: def build(in_shapes, **params) -&gt; (nn.Module, [out_shape])。
+        可用 torch / nn / F / math; auto 参数须写回退 (ch = ch or c)。</div>
+      <div id="modList"></div>
+    </div>
+    <div class="pane" id="pane-agent" style="display:none">
+      <div class="status" style="margin-bottom:8px">
+        用自然语言改网络 / 新增积木。服务器会调 LLM, 把指令转成
+        结构化动作 (改积木 / 加积木) 并自动执行。LLM 凭据在服务器环境变量
+        WMFLOW_LLM_BASE_URL / WMFLOW_LLM_API_KEY / WMFLOW_LLM_MODEL。</div>
+      <textarea id="agentInstr" rows="4"
+        placeholder="如: 在解码器的最后一个残差块后加一层 transformer"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="primary" onclick="runAgent()">▶ 执行</button>
+        <span id="agentStatus" class="status"></span>
+      </div>
+      <div class="caption" style="margin-top:2px" id="agentTarget"></div>
+      <div id="agentResult" style="margin-top:8px"></div>
+    </div>
   </div>
 </div>
 
@@ -386,10 +484,15 @@ function esc(s) {
 let RECIPES=null, MODULES=null;
 let view='pipe', graph={nodes:[],links:[]}, blocksSpec=null, editSel=null, mixSpec=null;
 let COMPONENTS=null, benchSegs=[];
+let agentPendingSpec=null;   // agent 产出的网络, 供「载入到积木链」
 let benchSide = {};          // 组装台已构建的两侧 NetSpec (encoder/decoder), 存配方用
 let benchSideVer = -1;       // benchSide 对应哪一版组装台状态 (存盘前最后一道核对)
 let benchVer = 0;            // 组装台状态版本: 异步构建返回时用来丢弃过期响应
 let CUSTOM = [];             // 自定义配方列表
+let FRAMEWORKS = null;       // 后端下发的可训练框架清单 (含出处/保真说明)
+let CLASSIC = [];            // 传统 (非学习) 算法清单
+let LAYERS = [], PRESETS = {};   // 攻击层与套件预设
+let staged = { enc: null, dec: null };   // 组装台暂存的两侧结构 (训练/评测用)
 
 const TOKEN = new URLSearchParams(location.search).get('token') || '';
 if (TOKEN) sessionStorage.setItem('wmflow_token', TOKEN);
@@ -502,7 +605,7 @@ function pipeGraph(d) {
   const g = {nodes:[], links:[]};
   // 状态徽标: trained=载入训练权重 / LSB=确定性算法嵌入 / untrained=随机权重仅演示结构
   const st = d.model_status || (d.trained ? 'trained' : 'untrained');
-  const badge = st === 'trained' ? 'trained' : (st === 'algorithmic' ? 'LSB 算法' : 'untrained');
+  const badge = st === 'trained' ? 'trained' : (st === 'algorithmic' ? '算法模型' : 'untrained');
   const col = i => 40 + i*300;
   g.nodes.push({id:'cover', x:col(0), y:40, title:'Cover 载体输入',
     tint:'IMAGE', badge:'INPUT',
@@ -814,13 +917,19 @@ async function runTrace() {
 }
 
 /* ================= 节点编辑 ================= */
+function editTypeOpts(sel) {
+  return Object.keys(MODULES).map(t =>
+    `<option ${t===sel?'selected':''}>${t}</option>`).join('');
+}
+
 function openEdit(mid) {
   if (view !== 'blocks') return;
   setSide('edit');
   const m = blocksSpec.modules.find(x => x.id === mid);
   editSel = mid;
-  const opts = Object.keys(MODULES).map(t =>
-    `<option ${t===m.type?'selected':''}>${t}</option>`).join('');
+  const opts = editTypeOpts(m.type);
+  // 插入层类型缺省为 trans_block (transformer), 也允许换任意积木
+  const insOpts = editTypeOpts('trans_block');
   $('editBox').innerHTML = `
     <h3 style="margin:4px 0 10px">${mid}</h3>
     <div class="row">积木类型 <select id="editType" style="flex:1">${opts}</select></div>
@@ -828,7 +937,31 @@ function openEdit(mid) {
       <textarea id="editParams" rows="4">${JSON.stringify(m.params||{})}</textarea></div>
     <div class="row"><button class="primary" onclick="applyEdit()">套用 (自动适配)</button>
       <span id="editStatus" class="status"></span></div>
+    <div class="row" style="border-top:1px solid var(--bd);padding-top:8px">
+      <span style="flex:1">在其后插入 <select id="insertType" style="flex:1.4">${insOpts}</select></span>
+      <button onclick="insertNode('${mid}')">＋插入</button>
+      <button class="danger" onclick="deleteNode('${mid}')">删除</button>
+    </div>
     <div class="caption">${(MODULES[m.type]||{}).layers||''}</div>`;
+}
+
+async function commitSwap(patch, okMsg) {
+  const ver = benchVer;
+  const r = await api('/api/swap', {spec: blocksSpec, patch});
+  if (!r.ok) { $('editStatus').textContent = r.error; $('editStatus').className='status err'; return false; }
+  if (ver !== benchVer) {          // 请求在途时台子被改过 → 丢弃, 免覆盖新状态
+    $('editStatus').textContent = '组装台已变更, 本次补丁丢弃, 请重试';
+    $('editStatus').className = 'status err';
+    return false;
+  }
+  benchVer++; benchSide = {};      // 结构变了: 在途构建作废, 缓存重写
+  blocksSpec = r.spec;
+  benchSide['message' in r.spec.input ? 'encoder' : 'decoder'] = r.spec;
+  benchSideVer = benchVer;        // 标记缓存对应的台子版本
+  drawBlocks({});
+  $('editStatus').textContent = okMsg;
+  $('editStatus').className = 'status ok';
+  return true;
 }
 
 async function applyEdit() {
@@ -845,22 +978,18 @@ async function applyEdit() {
     $('editStatus').className = 'status err';
     return;
   }
-  const patch = [{id: editSel, replace_type: $('editType').value, params}];
-  const ver = benchVer;
-  const r = await api('/api/swap', {spec: blocksSpec, patch});
-  if (!r.ok) { $('editStatus').textContent = r.error; $('editStatus').className='status err'; return; }
-  if (ver !== benchVer) {          // 请求在途时台子被改过 → 丢弃, 免覆盖新状态
-    $('editStatus').textContent = '组装台已变更, 本次补丁丢弃, 请重试';
-    $('editStatus').className = 'status err';
-    return;
-  }
-  benchVer++; benchSide = {};      // 结构变了: 在途构建作废, 缓存重写
-  blocksSpec = r.spec;
-  benchSide['message' in r.spec.input ? 'encoder' : 'decoder'] = r.spec;
-  benchSideVer = benchVer;        // 标记缓存对应的台子版本
-  drawBlocks({});
-  $('editStatus').textContent = '✓ 已套用, 自动适配完成';
-  $('editStatus').className = 'status ok';
+  await commitSwap([{id: editSel, replace_type: $('editType').value, params}],
+                   '✓ 已套用, 自动适配完成');
+}
+
+async function insertNode(mid) {
+  await commitSwap([{op: 'insert_after', id: mid, type: $('insertType').value}],
+                   `✓ 已在 ${mid} 后插入 ${$('insertType').value} (自动适配)`);
+}
+
+async function deleteNode(mid) {
+  await commitSwap([{op: 'remove', id: mid}],
+                   `✓ 已删除 ${mid} (引用回落到前驱)`);
 }
 
 /* ================= 自定义配方 (我的配方) ================= */
@@ -871,20 +1000,74 @@ async function refreshCustom() {
   if ($('tFw')) renderTrainFwOptions();
   return CUSTOM;
 }
+function shortPaper(m) {
+  const p = (m && (m.paper || '')) || '';
+  const t = p.split('(')[0].trim();
+  return t.length > 34 ? t.slice(0, 34) + '…' : t;
+}
+function fwOptionsHTML(selected, forTrain) {
+  let h = '';
+  if (FRAMEWORKS) {
+    h += '<optgroup label="经典深度学习框架 (可训练)">';
+    for (const [k, m] of Object.entries(FRAMEWORKS))
+      h += `<option value="${k}" ${k === selected ? 'selected' : ''}>` +
+           `${esc(k)} · ${esc(shortPaper(m))}</option>`;
+    h += '</optgroup>';
+  }
+  if (!forTrain && CLASSIC && CLASSIC.length) {
+    h += '<optgroup label="传统算法 (非学习, 直接可用)">';
+    for (const a of CLASSIC)
+      h += `<option value="algo:${esc(a.name)}" ${'algo:' + a.name === selected ? 'selected' : ''}>` +
+           `${esc(a.name)} · ${esc(a.title)}</option>`;
+    h += '</optgroup>';
+  }
+  if (CUSTOM && CUSTOM.length) {
+    h += '<optgroup label="我的配方 (自定义)">';
+    for (const r of CUSTOM)
+      h += `<option value="custom:${esc(r.name)}" ${'custom:' + r.name === selected ? 'selected' : ''}>` +
+           `${esc(r.title)} · ${esc(r.msg_len)}bit</option>`;
+    h += '</optgroup>';
+  }
+  if (forTrain && staged.enc && staged.dec) {   // 只有两侧都暂存了才给这个选项
+    h += `<optgroup label="组装台结构"><option value="__bench__" ` +
+         `${selected === '__bench__' ? 'selected' : ''}>` +
+         `当前暂存结构 (${staged.enc.input.image[1]}² / ` +
+         `${staged.enc.input.message ? staged.enc.input.message[0] : '?'}bit)</option></optgroup>`;
+  }
+  return h;
+}
 function renderFwOptions() {
   const sel = $('fw');
-  let grp = $('fwCustom');
-  if (!CUSTOM || !CUSTOM.length) {          // 空组会留个秃标题, 直接摘掉
-    if (grp) grp.remove();
-    return;
+  if (!sel || !FRAMEWORKS) return;
+  const cur = sel.value || 'hidden';
+  sel.innerHTML = fwOptionsHTML(cur);
+  if (!sel.value) sel.value = cur;
+  const ev = $('evFw');
+  if (ev) { const c2 = ev.value || 'hidden'; ev.innerHTML = fwOptionsHTML(c2); }
+}
+function onFwChange() {
+  const v = $('fw').value || '';
+  const st = $('pipeStatus');
+  if (v.startsWith('algo:')) {
+    const a = (CLASSIC || []).find(x => 'algo:' + x.name === v);
+    st.textContent = a ? `传统算法: ${a.paper} · ${a.fidelity}` : '';
+    st.className = 'status';
+  } else {
+    const m = FRAMEWORKS && FRAMEWORKS[v];
+    st.textContent = m ? `结构: ${shortPaper(m)} · ${m.msg_len}bit · ${m.size}²` : '';
+    st.className = 'status';
   }
-  if (!grp) {
-    grp = document.createElement('optgroup');
-    grp.id = 'fwCustom'; grp.label = '我的配方 (自定义)';
-    sel.appendChild(grp);
-  }
-  grp.innerHTML = CUSTOM.map(r =>
-    `<option value="custom:${esc(r.name)}">${esc(r.title)} · ${esc(r.msg_len)}bit</option>`).join('');
+}
+function onLayerChange() {
+  const l = LAYERS.find(x => x.name === $('layer').value);
+  const st = $('pipeStatus');
+  if (l && st) { st.textContent = l.doc; st.className = 'status'; }
+}
+function fillLayerSelect(sel, withNone) {
+  if (!sel) return;
+  sel.innerHTML = LAYERS
+    .filter(l => withNone || l.name !== 'none')
+    .map(l => `<option value="${esc(l.name)}">${esc(l.name)}</option>`).join('');
 }
 function customCardHTML(r) {
   const io = `${esc(r.msg_len)}bit · ${esc(r.size)}² · enc ${esc(r.n_modules[0])} 块 / dec ${esc(r.n_modules[1])} 块`;
@@ -1041,7 +1224,8 @@ function openDlg(title, html, onOk, okLabel) {
 function closeDlg() { $('dlg').style.display = 'none'; }
 
 /* ================= 训练 ================= */
-const ATTACKS = ['none','gaussian_noise','blur','jpeg_approx','crop_resize','dropout','combo'];
+const ATTACKS = ['none','gaussian_noise','blur','jpeg_approx','crop_resize','dropout',
+  'resize','brightness','moire','screen_shoot','combo'];
 function initTrainUI() {
   $('atkChecks').innerHTML = ATTACKS.map(a =>
     `<label class="chk"><input type="checkbox" value="${a}"
@@ -1051,27 +1235,25 @@ function initTrainUI() {
   refreshRunsCompare();
 }
 
-async function fsScan() {
-  const path = $('dsPath').value.trim();
-  const r = await api('/api/fs', {path});
-  const el = $('fsList');
+async function fsInto(path, inputEl, listEl) {
   // 目录名/路径来自服务器文件系统 (外部输入), 一律用 DOM 文本节点, 不拼 HTML 串:
   // 内联 onclick 里的 encodeURIComponent 不编码单引号, 仍能被文件名逃逸出 JS。
-  el.innerHTML = '';
+  const r = await api('/api/fs', {path});
+  listEl.innerHTML = '';
   if (r.error) {
     const d = document.createElement('div');
     d.className = 'status err'; d.textContent = r.error;
-    el.appendChild(d); return;
+    listEl.appendChild(d); return r;
   }
   if (r.roots) {
-    if (!r.roots.length) {          // 服务器上没有可浏览根目录: 别把 undefined 再喂给 fsScan
+    if (!r.roots.length) {          // 服务器上没有可浏览根目录: 别把 undefined 再喂给自己
       const d = document.createElement('div');
       d.className = 'status err';
       d.textContent = '没有可浏览的根目录 (检查服务器路径或 WMFLOW_FS_ROOTS)';
-      el.appendChild(d); return;
+      listEl.appendChild(d); return r;
     }
-    $('dsPath').value = r.roots[0];
-    return fsScan();
+    inputEl.value = r.roots[0];
+    return fsInto(r.roots[0], inputEl, listEl);
   }
   const head = document.createElement('div');
   head.className = 'row';
@@ -1079,23 +1261,28 @@ async function fsScan() {
   b.style.fontSize = '12px'; b.textContent = r.path;
   const sp = document.createElement('span');
   sp.className = 'status'; sp.textContent = `本目录图片: ${r.n_images}`;
-  head.append(b, sp); el.appendChild(head);
+  head.append(b, sp); listEl.appendChild(head);
   for (const d of r.dirs) {
     const row = document.createElement('div');
     row.className = 'dirrow';
-    row.addEventListener('click', () => fsEnter(d.path));   // 闭包传原始路径
+    row.addEventListener('click', () => {         // 闭包传原始路径, 不用内联 JS
+      inputEl.value = d.path;
+      fsInto(d.path, inputEl, listEl);
+    });
     row.append('📁 ' + d.name);
     const n = document.createElement('span');
     n.className = 'n'; n.textContent = `${d.n_images} 图`;
     row.appendChild(n);
-    el.appendChild(row);
+    listEl.appendChild(row);
   }
   if (!r.dirs.length) {
     const d = document.createElement('div');
     d.className = 'status'; d.textContent = '（无子目录）';
-    el.appendChild(d);
+    listEl.appendChild(d);
   }
+  return r;
 }
+function fsScan() { return fsInto($('dsPath').value.trim(), $('dsPath'), $('fsList')); }
 function fsEnter(p) { $('dsPath').value = p; fsScan(); }
 function fsUp() {
   const p = $('dsPath').value.trim().replace(/\/+$/,'');
@@ -1106,14 +1293,23 @@ function fsUp() {
 async function trainStart() {
   const attacks = [...$('atkChecks').querySelectorAll('input:checked')]
     .map(x => x.value);
+  const fwSel = $('tFw').value;
   const cfg = {
     dataset_path: $('dsPath').value.trim(),
     n_images: +$('nImages').value, size: +$('dsSize').value,
-    framework: $('tFw').value,
+    framework: fwSel,
     epochs: +$('tEpochs').value, batch_size: +$('tBatch').value,
     lr: +$('tLr').value, strength: +$('tStrength').value,
     w_img: +$('tWimg').value, w_msg: +$('tWmsg').value,
     seed: +$('tSeed').value, val_ratio: +$('tValRatio').value, attacks };
+  if (fwSel === '__bench__') {          // 组装台暂存结构直接开训 (不必先存配方)
+    if (!staged.enc || !staged.dec) {
+      $('tStatus').textContent = '组装台还缺 enc 或 dec 暂存, 回积木链点「📌 暂存」';
+      $('tStatus').className = 'status err'; return;
+    }
+    cfg.framework = 'bench';
+    cfg.enc_spec = staged.enc; cfg.dec_spec = staged.dec;
+  }
   const r = await api('/api/train_start', cfg);
   if (!r.ok) { $('tStatus').textContent = r.error; $('tStatus').className='status err'; return; }
   $('tStatus').textContent = '训练中…'; $('tStatus').className='status ok';
@@ -1126,20 +1322,20 @@ async function trainStop() {
 let trainTimer = null;
 function renderTrainFwOptions() {
   const sel = $('tFw'); if (!sel) return;
-  let grp = $('tFwCustom');
-  if (!CUSTOM || !CUSTOM.length) { if (grp) grp.remove(); onTrainFwChange(); return; }
-  if (!grp) {
-    grp = document.createElement('optgroup');
-    grp.id = 'tFwCustom'; grp.label = '我的配方 (自定义)';
-    sel.appendChild(grp);
-  }
-  grp.innerHTML = CUSTOM.map(r =>
-    `<option value="custom:${esc(r.name)}">${esc(r.title)} · ${esc(r.msg_len)}bit</option>`).join('');
+  const cur = sel.value || 'hidden';
+  sel.innerHTML = fwOptionsHTML(cur, true);   // 训练面板: 不列传统算法
+  if (!sel.value) sel.value = cur;
   onTrainFwChange();
 }
 // 选自定义配方时: 尺寸由配方固定 (禁用输入), 并说明"训练从零随机初始化"
 function onTrainFwChange() {
   const v = $('tFw').value, sizeEl = $('dsSize'), hint = $('tFwHint');
+  if (v === '__bench__') {
+    if (staged.enc) { sizeEl.value = staged.enc.input.image[1]; }
+    sizeEl.disabled = true;
+    if (hint) hint.textContent = '组装台暂存结构: 尺寸/消息长由结构决定, 训练从零随机初始化';
+    return;
+  }
   if (v.startsWith('custom:')) {
     const r = CUSTOM.find(x => 'custom:' + x.name === v);
     if (r) { sizeEl.value = r.size; sizeEl.disabled = true; }
@@ -1148,7 +1344,10 @@ function onTrainFwChange() {
       : '配方已删除, 请重选';
   } else {
     sizeEl.disabled = false;
-    if (hint) hint.textContent = '训练从零随机初始化权重';
+    const m = FRAMEWORKS && FRAMEWORKS[v];
+    if (hint) hint.textContent = m
+      ? `${m.paper} · ${m.msg_len}bit · 训练从零随机初始化`
+      : '训练从零随机初始化权重';
   }
 }
 function drawCurves(hist) {
@@ -1329,32 +1528,274 @@ function drawRunCompare() {
     }).join('');
 }
 
+/* ================= 组装台暂存结构 (训练/评测用) ================= */
+function stageSide(side) {
+  const st = $('blockStatus');
+  if (!blocksSpec) {
+    st.textContent = '先「🔧 构建校验」出结构, 再点暂存';
+    st.className = 'status err'; return;
+  }
+  const cp = JSON.parse(JSON.stringify(blocksSpec));
+  const isEnc = !!cp.input.message;
+  if (side === 'enc' && !isEnc) {
+    st.textContent = '当前是 decoder 结构 (无 message 输入), 不能暂存为 enc';
+    st.className = 'status err'; return;
+  }
+  if (side === 'dec' && isEnc) {
+    st.textContent = '当前是 encoder 结构 (有 message 输入), 不能暂存为 dec';
+    st.className = 'status err'; return;
+  }
+  staged[side] = cp;
+  renderStageBar();
+  renderTrainFwOptions();
+  st.innerHTML = '✓ 已暂存 <b>' + side + '</b> 结构' +
+    (staged.enc && staged.dec ? ' (两侧齐了, 可训练/评测)' : ' (还需暂存另一侧)');
+  st.className = 'status ok';
+}
+function stageDesc(x) {
+  if (!x) return '未暂存';
+  const bit = x.input.message ? x.input.message[0] + 'bit' : '无消息';
+  return x.input.image[1] + '²·' + bit + '·' + x.modules.length + ' 块';
+}
+function renderStageBar() {
+  const el = $('stageBar'); if (!el) return;
+  el.innerHTML = '<span class="status">暂存结构:</span>' +
+    '<span class="chip">enc <b>' + esc(stageDesc(staged.enc)) + '</b>' +
+      '<span class="op x" onclick="clearStage(\'enc\')">✕</span></span>' +
+    '<span class="chip">dec <b>' + esc(stageDesc(staged.dec)) + '</b>' +
+      '<span class="op x" onclick="clearStage(\'dec\')">✕</span></span>' +
+    (staged.enc && staged.dec
+      ? '<span class="status ok">✓ 两侧齐备</span>' +
+        '<button onclick="benchTrain()">▶ 去训练</button>' +
+        '<button onclick="benchEval()">▶ 去评测</button>'
+      : '<span class="status">两侧都暂存后即可「用暂存结构训练 / 评测」</span>');
+}
+function clearStage(s) { staged[s] = null; renderStageBar(); renderTrainFwOptions(); }
+function benchTrain() {
+  if (!staged.enc || !staged.dec) {
+    const st = $('blockStatus');
+    st.textContent = '需要 enc 与 dec 两侧结构: 分别构建后各点一次 📌 暂存';
+    st.className = 'status err'; return;
+  }
+  setView('train');
+  renderTrainFwOptions();
+  $('tFw').value = '__bench__';
+  onTrainFwChange();
+  $('tStatus').textContent = '已选组装台结构, 填好数据集后开始训练';
+  $('tStatus').className = 'status ok';
+}
+function benchEval() {
+  if (!staged.enc || !staged.dec) {
+    const st = $('blockStatus');
+    st.textContent = '需要 enc 与 dec 两侧结构: 分别构建后各点一次 📌 暂存';
+    st.className = 'status err'; return;
+  }
+  setView('eval');
+  $('evSrc').value = 'bench';
+  onEvalSrcChange();
+}
+
+/* ================= 评测 ================= */
+let evalTimer = null;
+function initEvalUI() {
+  if (LAYERS.length && !$('evLayers').children.length) {
+    $('evPresets').innerHTML = Object.keys(PRESETS).map(k =>
+      '<button onclick="applyPreset(\'' + esc(k) + '\')">' + esc(k) + '</button>').join('');
+    const on = new Set(['jpeg75', 'blur', 'noise', 'screen_shoot']);
+    $('evLayers').innerHTML = LAYERS.filter(l => l.name !== 'none').map(l =>
+      '<label class="chk" title="' + esc(l.doc) + '">' +
+      '<input type="checkbox" value="' + esc(l.name) + '" ' +
+      (on.has(l.name) ? 'checked' : '') + '> ' + esc(l.name) + '</label>').join('');
+  }
+  if ($('evFw') && !$('evFw').children.length) $('evFw').innerHTML = fwOptionsHTML('hidden');
+  refreshEvalCkpts();
+  onEvalSrcChange();
+}
+function applyPreset(k) {
+  const set = new Set(PRESETS[k] || []);
+  $('evLayers').querySelectorAll('input').forEach(b => { b.checked = set.has(b.value); });
+}
+async function refreshEvalCkpts() {
+  const r = await api('/api/runs');
+  $('evCkpt').innerHTML = '<option value="">（未选）</option>' +
+    (r.runs || []).map(x => '<option value="' + esc(x.ckpt) + '">' + esc(x.run) + '</option>').join('');
+}
+function onEvalSrcChange() {
+  const v = $('evSrc').value;
+  $('evFw').disabled = v !== 'fw';
+  $('evCkpt').disabled = v !== 'ckpt';
+  $('evHint').textContent = v === 'bench'
+    ? (staged.enc && staged.dec ? '使用组装台暂存结构: ' + stageDesc(staged.enc) + ' / ' + stageDesc(staged.dec)
+                                : '还没暂存两侧结构 — 回「积木链」分别构建后点 📌')
+    : (v === 'ckpt' ? '用 runs/ 里的训练权重, 结构按 ckpt 快照渲染'
+                    : '内置框架 / 传统算法 / 我的配方');
+}
+function evScan() {
+  return fsInto($('evDs').value.trim(), $('evDs'), $('evDirs'));
+}
+function evUp() {
+  const p = $('evDs').value.trim().replace(/\/+$/, '');
+  $('evDs').value = p.substring(0, p.lastIndexOf('/')) || '/';
+  evScan();
+}
+async function evalStart() {
+  const src = $('evSrc').value;
+  const layers = [...$('evLayers').querySelectorAll('input:checked')].map(x => x.value);
+  if (!layers.length) {
+    $('evalStatus').textContent = '至少勾一个攻击层';
+    $('evalStatus').className = 'status err'; return;
+  }
+  const body = {
+    dataset_path: $('evDs').value.trim(),
+    n_images: +$('evN').value, size: +$('evSize').value, layers,
+    strength: +$('evStrength').value, seed: +$('evSeed').value,
+  };
+  if (src === 'ckpt') {
+    if (!$('evCkpt').value) {
+      $('evalStatus').textContent = '先选一个权重';
+      $('evalStatus').className = 'status err'; return;
+    }
+    body.ckpt_path = $('evCkpt').value;
+  } else if (src === 'bench') {
+    if (!staged.enc || !staged.dec) {
+      $('evalStatus').textContent = '缺暂存结构';
+      $('evalStatus').className = 'status err'; return;
+    }
+    body.framework = 'bench'; body.enc_spec = staged.enc; body.dec_spec = staged.dec;
+  } else {
+    const v = $('evFw').value;
+    body.framework = v.startsWith('custom:') ? 'custom' : v;
+    if (v.startsWith('custom:')) body.custom_recipe = v.slice(7);
+  }
+  const r = await api('/api/eval_start', body);
+  if (!r.ok) {
+    $('evalStatus').textContent = r.error;
+    $('evalStatus').className = 'status err'; return;
+  }
+  $('evalStatus').textContent = '评测中…';
+  $('evalStatus').className = 'status ok';
+  $('evTable').innerHTML = ''; $('evSamples').innerHTML = ''; $('evChart').innerHTML = '';
+  if (evalTimer) clearInterval(evalTimer);
+  evalTimer = setInterval(evalPoll, 1200);
+  evalPoll();
+}
+async function evalStop() {
+  await api('/api/eval_stop', {});
+  $('evalStatus').textContent = '停止信号已发';
+}
+async function evalCsv() {
+  const r = await api('/api/eval_csv');
+  if (!r.ok) { alert(r.error); return; }
+  const blob = new Blob([r.csv], {type: 'text/csv'});
+  const a = document.createElement('a');
+  const url = URL.createObjectURL(blob);
+  a.href = url; a.download = r.filename || 'eval.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+async function evalPoll() {
+  if (view !== 'eval') { clearInterval(evalTimer); evalTimer = null; return; }
+  const r = await api('/api/eval_status');
+  const s = r.state || {};
+  const p = s.progress || {};
+  const pct = p.total ? (p.done / p.total * 100) : 0;
+  $('evBar').style.width = Math.min(100, pct).toFixed(1) + '%';
+  $('evProg').textContent = (s.running ? '运行中 · ' : (s.error ? '出错 · ' : '完成 · ')) +
+    (p.stage || '') + ' ' + (p.done || 0) + '/' + (p.total || 0) +
+    (s.elapsed ? ' · ' + Math.round(s.elapsed) + 's' : '');
+  $('evLog').textContent = (s.log || []).join('\n') || '等待启动…';
+  $('evLog').scrollTop = $('evLog').scrollHeight;
+  if (s.error) {
+    $('evalStatus').textContent = s.error;
+    $('evalStatus').className = 'status err';
+  }
+  const res = s.result;
+  if (res && res.ok && res.rows && res.rows.length) renderEval(res);
+  if (!s.running && evalTimer) { clearInterval(evalTimer); evalTimer = null; }
+}
+function renderEval(res) {
+  const m = res.model || {};
+  $('evModel').textContent = '模型 ' + m.framework + ' · ' + m.status + ' · ' +
+    m.size + '² / ' + m.msg_len + 'bit · ' + res.n_images + ' 张 · 数据集 ' + res.dataset +
+    (m.note ? ' · ' + m.note : '');
+  $('evTable').innerHTML =
+    '<tr><th>攻击</th><th>BER</th><th>±std</th><th>PSNR(dB)</th><th>SSIM</th><th>ms/图</th></tr>' +
+    res.rows.map(r => {
+      const col = r.ber_mean < 0.02 ? 'var(--ok)'
+        : (r.ber_mean < 0.1 ? 'var(--warn)' : 'var(--err)');
+      return '<tr><td>' + esc(r.layer) + '</td>' +
+        '<td style="color:' + col + ';font-weight:600">' + r.ber_mean + '</td>' +
+        '<td>' + r.ber_std + '</td><td>' + r.psnr_attacked + '</td>' +
+        '<td>' + r.ssim + '</td><td>' + r.ms_per_image + '</td></tr>';
+    }).join('');
+  drawEvalChart(res.rows);
+  const keys = Object.keys(res.samples || {}).slice(0, 4);
+  $('evSamples').innerHTML = keys.map(k =>
+    '<figure><img src="data:image/png;base64,' + res.samples[k].attacked + '">' +
+    '<figcaption>' + esc(k) + '</figcaption></figure>').join('') ||
+    '<div class="status" style="font-size:11px">无样本</div>';
+}
+function drawEvalChart(rows) {
+  const svg = $('evChart');
+  const W = 320, H = 170, P = 12, iw = W - P * 2, ih = H - P * 2;
+  const n = rows.length;
+  if (!n) { svg.innerHTML = ''; return; }
+  const bw = Math.min(34, iw / n * 0.6);
+  const step = iw / n;
+  let g = [0, 0.5, 1].map(t => {
+    const y = (H - P - t * ih).toFixed(1);
+    return '<line x1="' + P + '" y1="' + y + '" x2="' + (W - P) + '" y2="' + y +
+      '" stroke="var(--line)" stroke-dasharray="2,3"/>';
+  }).join('');
+  rows.forEach((r, i) => {
+    const x = P + step * i + step / 2 - bw / 2;
+    const h = Math.max(1, (1 - r.ber_mean) * ih);
+    const col = r.ber_mean < 0.02 ? '#3fb96f' : (r.ber_mean < 0.1 ? '#e0a33e' : '#e05e5e');
+    g += '<rect x="' + x.toFixed(1) + '" y="' + (H - P - h).toFixed(1) +
+      '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) +
+      '" fill="' + col + '" opacity="0.85" rx="2"/>';
+    g += '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (H - P - h - 3) +
+      '" font-size="7" fill="var(--dim)" text-anchor="middle">' +
+      r.ber_mean.toFixed(2) + '</text>';
+  });
+  g += '<text x="' + P + '" y="' + (H - 1) + '" font-size="8" fill="var(--dim)">' +
+    '柱高 = 1-BER (越高越好) · 绿&lt;0.02 / 橙&lt;0.1 / 红≥0.1</text>';
+  svg.innerHTML = g;
+}
+
 /* ================= LLM ================= */
 function setSide(x) {
-  ['lib','llm','edit'].forEach(t => {
+  ['lib','llm','edit','mod','agent'].forEach(t => {
     $('tab-'+t).className = t===x ? 'on' : '';
     $('pane-'+t).style.display = t===x ? 'block' : 'none';
   });
+  if (x === 'mod') refreshCustomModules();
+  if (x === 'agent') showAgentTarget();
 }
 function setView(v) {
   view = v;
-  ['pipe','blocks','train'].forEach(t => {
+  ['pipe','blocks','train','eval'].forEach(t => {
     $('view-'+t).className = t===v ? 'on' : '';
     $('ctrl-'+t) && ($('ctrl-'+t).style.display = t===v ? 'flex' : 'none');
   });
-  $('canvas').style.display = v==='train' ? 'none' : '';
-  $('links').style.display = v==='train' ? 'none' : '';
+  const noCanvas = (v === 'train' || v === 'eval');
+  $('canvas').style.display = noCanvas ? 'none' : '';
+  $('links').style.display = noCanvas ? 'none' : '';
   $('benchStrip').style.display = v==='blocks' ? 'flex' : 'none';
+  $('stageBar').style.display = v==='blocks' ? 'flex' : 'none';
   $('trainPanel').style.display = v==='train' ? 'grid' : 'none';
+  $('evalPanel').style.display = v==='eval' ? 'grid' : 'none';
   if (v==='pipe') { if (!graph.nodes.length) runDemo(); refreshRuns(); }
   else if (v==='blocks') {
     setSide('lib');
-    renderPalette(); renderBenchStrip();
+    renderPalette(); renderBenchStrip(); renderStageBar();
     if (blocksSpec) drawBlocks({});
   }
-  else { initTrainUI(); if (trainTimer) clearInterval(trainTimer);
+  else if (v==='train') { initTrainUI(); if (trainTimer) clearInterval(trainTimer);
          trainTimer = setInterval(trainPoll, 2000); trainPoll(); }
+  else { initEvalUI(); evalPoll(); }
   if (v!=='train' && trainTimer) { clearInterval(trainTimer); trainTimer=null; }
+  if (v!=='eval' && evalTimer) { clearInterval(evalTimer); evalTimer=null; }
 }
 
 async function genPrompt() {
@@ -1402,9 +1843,180 @@ async function applyReply() {
   $('prompt').value = r.prompt;
 }
 
+/* ================= 自定义积木 ================= */
+async function refreshCustomModules() {
+  const r = await api('/api/module_list');
+  if (!r.ok && r.error) { $('modList').innerHTML = ''; return; }
+  const mods = r.modules || [];
+  $('modList').innerHTML = mods.length
+    ? mods.map(m => m.error
+        ? `<div class="seg-card rec-card"><div class="t">${esc(m.name)}
+            <span class="f">坏文件</span></div>
+            <div class="d">${esc(m.error)}</div></div>`
+        : `<div class="seg-card rec-card">
+            <div class="t">${esc(m.name)}
+              <span class="f">${esc(m.category)} · ${esc(m.n_inputs)}输入</span></div>
+            <div class="d">${esc(m.layers || '(无描述)')}</div>
+            <div class="d" style="opacity:.7">smoke ${esc(JSON.stringify(m.smoke_in))} ·
+              ${esc(Object.keys(m.params||{}).join(',') || '无参数')}</div>
+            <div class="mini-row">
+              <button onclick="loadModuleSource('${esc(m.name)}')">看源码</button>
+              <button class="danger" onclick="delCustomModule('${esc(m.name)}')">删除</button>
+            </div></div>`).join('')
+    : '<div class="status" style="font-size:11px">还没有自定义积木</div>';
+}
+
+async function addCustomModule(overwrite) {
+  const st = $('modStatus');
+  let params, smoke;
+  try { params = JSON.parse($('mParams').value || '{}'); }
+  catch (e) { st.textContent = 'params JSON 解析失败: '+e.message; st.className='status err'; return; }
+  try { smoke = JSON.parse($('mSmoke').value || '[]'); }
+  catch (e) { st.textContent = 'smoke_in JSON 解析失败: '+e.message; st.className='status err'; return; }
+  const r = await api('/api/module_add', {
+    name: $('mName').value.trim(), layers: $('mLayers').value,
+    category: $('mCategory').value.trim() || 'custom',
+    n_inputs: +$('mNinputs').value || 1,
+    smoke_in: smoke, params, source: $('mSource').value,
+    overwrite: !!overwrite});
+  if (!r.ok) {
+    st.textContent = (r.exists ? '已存在 (点「覆盖同名」重写): ' : '失败: ') + r.error;
+    st.className = 'status err'; return;
+  }
+  st.textContent = '✓ 已注册 ' + r.module.name; st.className = 'status ok';
+  await refreshModulesAndPalette();
+  refreshCustomModules();
+}
+
+async function delCustomModule(name) {
+  if (!confirm(`删除自定义积木「${name}」? (只删服务器上这条, 不动内置积木)`)) return;
+  const r = await api('/api/module_delete', {name});
+  if (!r.ok) { $('modStatus').textContent = '失败: '+r.error; $('modStatus').className='status err'; return; }
+  await refreshModulesAndPalette();
+  refreshCustomModules();
+}
+
+function loadModuleSource(name) {
+  // 从列表里拿源码: 重新拉一次列表按名找
+  api('/api/module_list').then(r => {
+    const m = (r.modules||[]).find(x => x.name === name);
+    if (!m) return;
+    $('mName').value = m.name; $('mLayers').value = m.layers || '';
+    $('mCategory').value = m.category || 'custom';
+    $('mNinputs').value = m.n_inputs;
+    $('mSmoke').value = JSON.stringify(m.smoke_in);
+    $('mParams').value = JSON.stringify(m.params, null, 1);
+    $('mSource').value = m.source || '';
+    $('modStatus').textContent = '已载入 ' + name + ', 修改后点「覆盖同名」更新';
+    $('modStatus').className = 'status';
+  });
+}
+
+async function refreshModulesAndPalette() {
+  // 新增/删除积木后: 重拉 MODULES (编辑器下拉) 与组件库 (自由单积木段派生自 MODULES)
+  const ms = await api('/api/modules');
+  if (!ms.error) MODULES = ms.modules;
+  COMPONENTS = null;
+  await renderPalette();
+}
+
+/* ================= Agent ================= */
+function currentAgentSpec() {
+  if (view === 'blocks' && blocksSpec) return blocksSpec;
+  const fw = $('fw').value;
+  if (fw.startsWith('custom:')) return null;   // 异步, 走 runAgent 里单独取
+  if (RECIPES && RECIPES[fw]) return RECIPES[fw].encoder;
+  return null;
+}
+function showAgentTarget() {
+  const el = $('agentTarget');
+  if (!el) return;
+  if (view === 'blocks' && blocksSpec)
+    el.textContent = '作用对象: 当前积木链 (' + (blocksSpec.input.message ? 'encoder' : 'decoder') + ')';
+  else el.textContent = '作用对象: 框架 ' + $('fw').value + ' 的 encoder (结果可载入积木链)';
+}
+
+async function runAgent() {
+  const instr = $('agentInstr').value.trim();
+  const st = $('agentStatus');
+  if (!instr) { st.textContent = '先输入指令'; st.className='status err'; return; }
+  st.textContent = '调用 LLM 中…'; st.className = 'status';
+  const box = $('agentResult'); box.innerHTML = '';
+
+  let spec = currentAgentSpec();
+  const fw = $('fw').value;
+  if (!spec && fw.startsWith('custom:')) {
+    const rr = await api('/api/recipe_get', {name: fw.slice(7)});
+    if (rr && rr.ok) spec = rr.recipe.encoder;
+  }
+  const ver = benchVer, specAtRequest = blocksSpec;
+  const r = await api('/api/agent', {instruction: instr, spec});
+
+  let addedHtml = '';
+  if (r.added_modules && r.added_modules.length)
+    addedHtml = `<div class="status ok">新增积木: ${r.added_modules.map(esc).join(', ')}</div>`;
+  let errHtml = '';
+  if (r.errors && r.errors.length)
+    errHtml = `<div class="status err">${r.errors.map(esc).join('<br>')}</div>`;
+
+  if (!r.ok && r.error) {
+    st.textContent = '失败: ' + r.error + (r.hint ? ' · ' + r.hint : '');
+    st.className = 'status err';
+    box.innerHTML = errHtml +
+      (r.raw ? `<div class="logbox" style="margin-top:6px">${esc(r.raw)}</div>` : '');
+    return;
+  }
+  st.textContent = '✓ 完成'; st.className = 'status ok';
+
+  let loadBtn = '';
+  if (r.new_spec) {
+    if (spec === specAtRequest && view === 'blocks') {
+      // 作用于当前积木链 → 直接套回 (版本守卫)
+      if (ver !== benchVer) {
+        st.textContent = '组装台在途变更, 网络结果未套用 (可在下方载入)';
+        st.className = 'status err';
+        agentPendingSpec = r.new_spec;
+        loadBtn = `<button onclick="loadAgentSpec()">载入到积木链</button>`;
+      } else {
+        benchVer++; benchSide = {};
+        blocksSpec = r.new_spec;
+        benchSide['message' in r.new_spec.input ? 'encoder' : 'decoder'] = r.new_spec;
+        benchSideVer = benchVer;
+        drawBlocks({});
+        agentPendingSpec = null;
+      }
+    } else {
+      agentPendingSpec = r.new_spec;
+      loadBtn = `<button onclick="loadAgentSpec()">载入到积木链</button>`;
+    }
+  }
+  box.innerHTML =
+    (r.summary ? `<div class="d" style="color:var(--fg)">${esc(r.summary)}</div>` : '') +
+    addedHtml + errHtml + loadBtn +
+    (r.raw ? `<details style="margin-top:6px"><summary class="caption">原始回复</summary>
+      <div class="logbox">${esc(r.raw)}</div></details>` : '');
+
+  if (r.added_modules && r.added_modules.length) await refreshModulesAndPalette();
+}
+
+function loadAgentSpec() {
+  if (!agentPendingSpec) return;
+  setView('blocks');
+  benchVer++; benchSide = {};
+  blocksSpec = agentPendingSpec;
+  benchSide['message' in agentPendingSpec.input ? 'encoder' : 'decoder'] = agentPendingSpec;
+  benchSideVer = benchVer;
+  benchSegs = [];
+  drawBlocks({});
+  renderBenchStrip();
+  agentPendingSpec = null;
+  $('agentStatus').textContent = '✓ 已载入积木链'; $('agentStatus').className = 'status ok';
+}
+
 /* ================= 启动 ================= */
 (async function init() {
-  const [rs, ms] = await Promise.all([api('/api/recipes'), api('/api/modules')]);
+  const [rs, ms, ls] = await Promise.all([
+    api('/api/recipes'), api('/api/modules'), api('/api/layers')]);
   if ((rs && rs.error) || (ms && ms.error)) {
     // 服务器开了 token 鉴权但本页没带: 给可操作提示, 别在 undefined 上继续渲染
     const sub = document.querySelector('header .sub');
@@ -1412,6 +2024,11 @@ async function applyReply() {
     return;
   }
   RECIPES = rs.recipes; MODULES = ms.modules;
+  FRAMEWORKS = rs.frameworks || {}; CLASSIC = rs.classic || [];
+  LAYERS = (ls && ls.layers) || []; PRESETS = (ls && ls.presets) || {};
+  fillLayerSelect($('layer'), true);          // 流水线退化层: 后端全量清单
+  if ($('layer').value === 'none') $('layer').value = 'none';
+  renderStageBar();
   await loadComponents();
   await refreshCustom();
   runDemo();

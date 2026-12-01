@@ -1,0 +1,1462 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>wmflow · 水印科研工作台</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%234f8cff'/%3E%3Cpath d='M4 10l3-5 2 3 3-4' stroke='white' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+  /* Qoder Sites 主题契约: 站点工作台可通过 --site-* 变量整站换肤/调排版 */
+  :root {
+    --site-bg:#0f1115; --site-fg:#e6e9ef; --site-accent:#4f8cff; --site-on-accent:#ffffff;
+    --site-surface:#181b22; --site-muted:#9aa3b2; --site-border:#2c3340;
+    --site-font:"Segoe UI",system-ui,sans-serif;
+    --site-radius:10px; --site-space:1; --site-type:1; --site-motion:1;
+    --bg:var(--site-bg); --panel:var(--site-surface); --line:var(--site-border);
+    --fg:var(--site-fg); --dim:var(--site-muted); --acc:var(--site-accent);
+    --panel2:#1f242e;
+    --panel2:color-mix(in srgb, var(--site-surface) 82%, #ffffff 8%);
+    --ok:#3fb96f; --warn:#e0a33e; --err:#e05e5e;
+    --c-image:#4f8cff; --c-msg:#e0a33e; --c-metrics:#3fb96f; --c-tensor:#b573ff;
+    --sp:calc(24px * var(--site-space,1));
+    --t-fast:calc(180ms * var(--site-motion,1));
+  }
+  * { box-sizing:border-box; }
+  html,body { height:100%; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:14px/1.5 var(--site-font); display:flex;
+         flex-direction:column; overflow:hidden; }
+  header { padding:calc(var(--sp)*.33) calc(var(--sp)*.66); background:var(--panel); border-bottom:1px solid var(--line);
+           display:flex; align-items:center; gap:12px; flex-wrap:wrap; flex:none; }
+  header h1 { font-size:calc(16px * var(--site-type,1)); margin:0; font-weight:600; }
+  header .sub { color:var(--dim); font-size:12px; }
+  select,button,input,textarea { background:var(--panel2); color:var(--fg);
+      border:1px solid var(--line); border-radius:calc(var(--site-radius,10px)*.6); padding:5px 9px; font:inherit; }
+  button { cursor:pointer; transition:border-color var(--t-fast) ease, background var(--t-fast) ease, opacity var(--t-fast) ease; }
+  button:hover { border-color:var(--acc); }
+  button.primary { background:var(--acc); border-color:var(--acc); color:var(--site-on-accent); }
+  button.danger { background:#5a2430; border-color:var(--err); color:#ff9c9c; }
+  .seg { display:flex; border:1px solid var(--line); border-radius:calc(var(--site-radius,10px)*.8); overflow:hidden; }
+  .seg button { border:none; border-radius:0; padding:5px 14px; opacity:.6; }
+  .seg button.on { opacity:1; background:var(--acc); color:var(--site-on-accent); }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition:none !important; } }
+  /* 参赛横幅 */
+  .banner { flex:none; display:flex; align-items:center; gap:10px; padding:calc(var(--sp)*.21) calc(var(--sp)*.66);
+            background:linear-gradient(90deg, color-mix(in srgb, var(--site-accent) 16%, var(--site-bg)), var(--site-bg));
+            border-bottom:1px solid var(--line); font-size:12px; color:var(--dim); }
+  .banner b { color:var(--site-fg); font-weight:600; }
+  .banner .tag { color:var(--site-on-accent); background:var(--site-accent); border-radius:99px; padding:1px 8px; font-size:11px; }
+  .banner button { margin-left:auto; padding:2px 8px; font-size:11px; }
+
+  .main { flex:1; display:flex; min-height:0; }
+  .canvas-wrap { flex:1; position:relative; overflow:auto; }
+  .canvas { position:relative; min-width:1800px; min-height:100%; }
+  .canvas svg.links { position:absolute; inset:0; width:100%; height:100%;
+      pointer-events:none; overflow:visible; }
+
+  .node { position:absolute; width:252px; background:var(--panel);
+          border:1px solid var(--line); border-radius:var(--site-radius,10px); overflow:hidden;
+          box-shadow:0 4px 18px rgba(0,0,0,.35); }
+  .node .head { padding:7px 11px; font-size:calc(12.5px * var(--site-type,1)); font-weight:600;
+                background:var(--panel2); border-bottom:1px solid var(--line);
+                display:flex; align-items:center; gap:8px; }
+  .node .head .dot { width:8px; height:8px; border-radius:50%; flex:none; }
+  .node .head .badge { margin-left:auto; font-size:10px; font-weight:500;
+      padding:1px 7px; border-radius:99px; background:#2a3140; color:var(--dim); }
+  .node .body { padding:8px 11px; }
+  .port-row { display:flex; align-items:center; gap:6px; font-size:11px;
+              height:22px; position:relative; }
+  .port-row.out { justify-content:flex-end; text-align:right; }
+  .port-dot { width:10px; height:10px; border-radius:50%; flex:none;
+              border:2px solid var(--bg); position:absolute; }
+  .port-row.in .port-dot { left:-16px; }
+  .port-row.out .port-dot { right:-16px; }
+  .port-row .pname { color:var(--dim); }
+  .port-row .ptype { font-family:ui-monospace,monospace; font-size:10px;
+                     padding:0 5px; border-radius:4px; background:#263042; }
+  .preview { margin-top:7px; }
+  .preview img { width:100%; border-radius:calc(var(--site-radius,10px)*.6); display:block; background:#000; }
+  .bits { display:flex; flex-wrap:wrap; gap:2px; }
+  .bits i { width:9px; height:9px; border-radius:2px; display:block; }
+  .kvs { display:grid; grid-template-columns:1fr 1fr; gap:4px 10px; }
+  .kvs .k { color:var(--dim); font-size:11px; }
+  .kvs .v { font-family:ui-monospace,monospace; font-size:13px; font-weight:600; }
+  .caption { color:var(--dim); font-size:10.5px; margin-top:4px;
+             font-family:ui-monospace,monospace; }
+
+  .side { width:340px; flex:none; border-left:1px solid var(--line);
+          background:var(--panel); display:flex; flex-direction:column; min-height:0; }
+  .side .tabs { display:flex; border-bottom:1px solid var(--line); flex:none; }
+  .side .tabs button { flex:1; border:none; border-radius:0; padding:9px 4px;
+                       opacity:.55; border-bottom:2px solid transparent; }
+  .side .tabs button.on { opacity:1; border-bottom-color:var(--acc); }
+  .side .pane { flex:1; overflow-y:auto; padding:calc(var(--sp)*.5) calc(var(--sp)*.58); }
+  .side textarea { width:100%; font-family:ui-monospace,monospace; font-size:11.5px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:9px; }
+  .status { font-size:12px; color:var(--dim); }
+  .status.ok { color:var(--ok); } .status.err { color:var(--err); }
+  .legend { display:flex; gap:12px; font-size:11px; color:var(--dim); flex-wrap:wrap; }
+  .legend b { display:inline-block; width:10px; height:10px; border-radius:50%;
+              margin-right:4px; vertical-align:-1px; }
+  .ctrl { display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:calc(var(--sp)*.33) calc(var(--sp)*.66);
+          background:var(--panel); border-bottom:1px solid var(--line); flex:none; }
+  .ctrl label { font-size:12px; color:var(--dim); display:flex; gap:5px;
+                align-items:center; }
+
+  /* 训练面板 */
+  .train-grid { display:grid; grid-template-columns:1.1fr 1fr; gap:calc(var(--sp)*.58);
+                padding:calc(var(--sp)*.58); height:100%; overflow-y:auto; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:var(--site-radius,10px);
+          padding:calc(var(--sp)*.5) calc(var(--sp)*.58); }
+  .card h3 { margin:0 0 10px; font-size:calc(13px * var(--site-type,1)); color:var(--dim); font-weight:600; }
+  .kv-form { display:grid; grid-template-columns:auto 1fr; gap:6px 10px;
+             align-items:center; font-size:12.5px; }
+  .kv-form input,.kv-form select { width:100%; }
+  .dirrow { display:flex; gap:8px; padding:4px 8px; border-radius:calc(var(--site-radius,10px)*.6);
+            cursor:pointer; font-size:12px; align-items:center; }
+  .dirrow:hover { background:var(--panel2); }
+  .dirrow .n { margin-left:auto; color:var(--dim); font-family:ui-monospace,monospace; }
+  .chk { display:inline-flex; gap:4px; align-items:center; font-size:12px;
+         margin:2px 8px 2px 0; cursor:pointer; }
+  .pbar { height:10px; background:var(--panel2); border-radius:99px; overflow:hidden; }
+  .pbar i { display:block; height:100%; background:var(--acc); }
+  table.hist { width:100%; border-collapse:collapse; font-size:11.5px;
+               font-family:ui-monospace,monospace; }
+  table.hist th,table.hist td { border-bottom:1px solid var(--line); padding:3px 6px;
+      text-align:left; }
+  .logbox { background:var(--bg); border:1px solid var(--line); border-radius:calc(var(--site-radius,10px)*.8);
+            padding:8px 10px; font-family:ui-monospace,monospace; font-size:11px;
+            max-height:180px; overflow-y:auto; white-space:pre-wrap; }
+  .pvrow { display:flex; gap:8px; }
+  .pvrow figure { margin:0; flex:1; }
+  .pvrow img { width:100%; border-radius:calc(var(--site-radius,10px)*.6); }
+  .pvrow figcaption { font-size:10.5px; color:var(--dim); text-align:center; }
+
+  /* 组件库 / 组装台 */
+  .pal-group { margin-bottom:12px; }
+  .pal-group h4 { margin:0 0 6px; font-size:12px; color:var(--acc);
+      display:flex; align-items:center; gap:8px; }
+  .pal-group h4 .mini { font-size:10px; color:var(--dim); font-weight:400;
+      margin-left:auto; cursor:pointer; border:1px solid var(--line);
+      border-radius:5px; padding:1px 7px; }
+  .pal-group h4 .mini:hover { border-color:var(--acc); }
+  .seg-card { background:var(--panel2); border:1px solid var(--line);
+      border-radius:8px; padding:7px 10px; margin-bottom:6px; }
+  .seg-card .t { font-size:12px; font-weight:600; display:flex; gap:6px;
+      align-items:center; }
+  .seg-card .t .f { font-size:9.5px; padding:0 6px; border-radius:99px;
+      background:#263042; color:var(--dim); font-weight:500; }
+  .seg-card .d { font-size:10.5px; color:var(--dim); margin-top:3px;
+      font-family:ui-monospace,monospace; }
+  .seg-card .io { font-size:9.5px; color:#6b7382; margin-top:2px;
+      font-family:ui-monospace,monospace; }
+  .seg-card button { float:right; margin-top:-2px; padding:1px 9px; font-size:11px; }
+  .bench-strip { display:flex; gap:6px; flex-wrap:wrap; padding:8px 10px;
+      background:var(--panel); border-bottom:1px solid var(--line); }
+  .chip { display:flex; align-items:center; gap:6px; background:var(--panel2);
+      border:1px solid var(--line); border-radius:8px; padding:4px 8px;
+      font-size:11px; }
+  .chip b { font-weight:600; }
+  .chip .op { cursor:pointer; color:var(--dim); padding:0 3px; }
+  .chip .op:hover { color:var(--acc); }
+  .chip .x:hover { color:var(--err); }
+
+  /* 自定义配方 + 对话框 */
+  .rec-card { border-color:#3a4356; }
+  .rec-card .mini-row { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
+  .rec-card .mini-row button { padding:1px 8px; font-size:11px; }
+  .overlay { position:fixed; inset:0; background:rgba(8,10,14,.72); z-index:60;
+      display:flex; align-items:center; justify-content:center; padding:20px; }
+  .dialog { background:var(--panel); border:1px solid var(--line); border-radius:12px;
+      width:min(780px,94vw); max-height:88vh; overflow:auto; padding:16px 18px;
+      box-shadow:0 12px 48px rgba(0,0,0,.55); }
+  .dialog h3 { margin:0 0 12px; font-size:14px; }
+  .dialog textarea { width:100%; font-family:ui-monospace,monospace; font-size:11px; }
+</style>
+</head>
+<body>
+
+<div class="banner" id="banner">
+  <span class="tag">StudyHack</span>
+  <b>wmflow · 水印科研工作台</b>
+  <span>2026 Qoder 高校创造力大赛参赛作品 — 积木式水印流水线，嵌入/攻击/评测与模型训练都在远端服务器真实执行</span>
+  <button onclick="document.getElementById('banner').remove()">收起</button>
+</div>
+
+<header>
+  <h1>wmflow</h1>
+  <div class="seg">
+    <button id="view-pipe" onclick="setView('pipe')">流水线</button>
+    <button id="view-blocks" class="on" onclick="setView('blocks')">积木链</button>
+    <button id="view-train" onclick="setView('train')">训练</button>
+  </div>
+  <span class="sub">节点图 · 输入输出直视 · 服务器算力</span>
+  <div style="flex:1"></div>
+  <div class="legend" id="legend">
+    <span><b style="background:var(--c-image)"></b>IMAGE</span>
+    <span><b style="background:var(--c-msg)"></b>MESSAGE</span>
+    <span><b style="background:var(--c-metrics)"></b>METRICS</span>
+    <span><b style="background:var(--c-tensor)"></b>TENSOR</span>
+  </div>
+</header>
+
+<!-- ============ 流水线控制 ============ -->
+<div class="ctrl" id="ctrl-pipe" style="display:none">
+  <label>框架 <select id="fw" onchange="mixSpec=null">
+    <option value="lsb_toy">lsb_toy (真嵌入演示)</option>
+    <option value="hidden">hidden (HiDDeN)</option>
+    <option value="stegastamp">stegastamp</option>
+    <option value="mbrs">mbrs</option>
+    <option value="videoseal">videoseal</option>
+    <optgroup label="我的配方 (自定义)" id="fwCustom"></optgroup>
+  </select></label>
+  <label>权重 <select id="ckpt"><option value="">未训练</option></select></label>
+  <label>退化层 <select id="layer">
+    <option value="none">none</option><option value="combo_builtin">combo_builtin</option>
+    <option value="jpeg">jpeg</option><option value="blur">blur</option>
+    <option value="noise">noise</option>
+  </select></label>
+  <label>转码 <select id="preset">
+    <option value="none">none</option><option value="wechat_lite">wechat_lite</option>
+    <option value="chroma420">chroma420</option><option value="jpeg75">jpeg75</option>
+    <option value="resize_half">resize_half</option>
+  </select></label>
+  <label>strength <input id="strength" type="number" value="1.0" step="0.1"
+    min="0" max="1" style="width:64px"></label>
+  <label>seed <input id="seed" type="number" value="0" style="width:72px"></label>
+  <label>载体图 <input id="cover" type="file" accept="image/*" style="width:170px"></label>
+  <button class="primary" onclick="runDemo()">▶ 运行流水线</button>
+  <span id="pipeStatus" class="status"></span>
+</div>
+
+<!-- ============ 积木链控制 ============ -->
+<div class="ctrl" id="ctrl-blocks">
+  <label>模式 <select id="benchMode" onchange="benchInvalidate()">
+    <option value="encoder">encoder (image+msg → 水印图)</option>
+    <option value="decoder">decoder (image → logits)</option>
+  </select></label>
+  <label>msg_len <input id="benchMsgLen" type="number" value="30" style="width:60px" onchange="benchInvalidate()" oninput="benchInvalidate()"></label>
+  <label>size <input id="benchSize" type="number" value="128" step="32" style="width:64px" onchange="benchInvalidate()" oninput="benchInvalidate()"></label>
+  <button class="primary" onclick="buildBench()">🔧 构建校验</button>
+  <button onclick="runTrace()">▶ 逐积木追踪</button>
+  <button onclick="benchClear()">清空组装台</button>
+  <button onclick="openSaveRecipe()">💾 存为配方</button>
+  <span style="width:12px"></span>
+  <button onclick="benchPipe('enc')">▶ 作为 enc 跑流水线</button>
+  <button onclick="benchPipe('dec')">▶ 作为 dec 跑流水线</button>
+  <span id="blockStatus" class="status"></span>
+  <div class="legend" style="margin-left:auto">
+    <span><b style="background:#e0a33e"></b>message 消息处理</span>
+    <span><b style="background:#3fb96f"></b>fusion 融合/输出</span>
+    <span><b style="background:#e05e5e"></b>head 比特头</span>
+    <span><b style="background:#4f8cff"></b>basic 主干</span>
+    <span><b style="background:#b573ff"></b>attention</span>
+  </div>
+</div>
+<div class="bench-strip" id="benchStrip" style="display:none"></div>
+
+<div class="main">
+  <div class="canvas-wrap" id="wrap">
+    <div class="canvas" id="canvas">
+      <svg class="links" id="links"></svg>
+    </div>
+    <!-- 训练面板 -->
+    <div class="train-grid" id="trainPanel" style="display:none">
+      <div>
+        <div class="card">
+          <h3>数据集 (服务器路径)</h3>
+          <div class="row">
+            <input id="dsPath" style="flex:1" placeholder="/home/lpl2025/lpl/Datasets/DIV2K">
+            <button onclick="fsScan()">扫描</button>
+            <button onclick="fsUp()">上一级</button>
+          </div>
+          <div id="fsList"></div>
+          <div class="kv-form" style="margin-top:10px">
+            <label>图片数量</label><input id="nImages" type="number" value="200" min="2">
+            <label>图像尺寸</label><input id="dsSize" type="number" value="128" step="32">
+          </div>
+        </div>
+        <div class="card" style="margin-top:14px">
+          <h3>噪声层 (训练期, 可多选)</h3>
+          <div id="atkChecks"></div>
+          <div class="caption" style="margin-top:6px">
+            jpeg_approx = DCT+STE 可微近似; combo = 每批随机组合; none = 不加噪</div>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <h3>训练参数</h3>
+          <div class="kv-form">
+            <label>框架</label><select id="tFw" onchange="onTrainFwChange()">
+              <option value="hidden">hidden</option>
+              <option value="stegastamp">stegastamp</option>
+              <option value="mbrs">mbrs</option>
+              <option value="videoseal">videoseal</option></select>
+            <label>结构</label><span id="tFwHint" class="caption">训练从零随机初始化权重</span>
+            <label>epochs</label><input id="tEpochs" type="number" value="5" min="1">
+            <label>batch_size</label><input id="tBatch" type="number" value="16" min="1">
+            <label>lr</label><input id="tLr" type="number" value="0.001" step="0.0001">
+            <label>strength</label><input id="tStrength" type="number" value="1.0" step="0.1">
+            <label>w_img</label><input id="tWimg" type="number" value="1.0" step="0.1">
+            <label>w_msg</label><input id="tWmsg" type="number" value="1.0" step="0.1">
+            <label>seed</label><input id="tSeed" type="number" value="0">
+            <label>val_ratio</label><input id="tValRatio" type="number" value="0.1" step="0.05" min="0" max="0.5">
+          </div>
+          <div class="row" style="margin-top:12px">
+            <button class="primary" onclick="trainStart()">▶ 开始训练</button>
+            <button class="danger" onclick="trainStop()">停止</button>
+            <span id="tStatus" class="status"></span>
+          </div>
+          <div class="pbar"><i id="tBar" style="width:0%"></i></div>
+          <div class="caption" id="tProg">未开始</div>
+        </div>
+        <div class="card" style="margin-top:14px">
+          <h3>训练预览 (每 epoch 首样本)</h3>
+          <div class="pvrow" id="tPrev">
+            <figure><figcaption>cover</figcaption></figure>
+            <figure><figcaption>watermarked</figcaption></figure>
+            <figure><figcaption>attacked</figcaption></figure>
+          </div>
+        </div>
+        <div class="card" style="margin-top:14px">
+          <h3>loss / BER</h3>
+          <svg id="tChart" width="100%" height="160" viewBox="0 0 320 160"
+               preserveAspectRatio="none" style="display:block"></svg>
+          <div class="caption">
+            <span style="color:#4da3ff">━ loss</span>
+            <span style="color:#ff8a4d; margin-left:10px"> BER / val_ber (右轴)</span>
+          </div>
+          <table class="hist" id="tHist">
+            <tr><th>ep</th><th>loss</th><th>img</th><th>msg</th><th>val_ber</th></tr>
+          </table>
+        </div>
+        <div class="card" style="margin-top:14px">
+          <h3>日志</h3>
+          <div class="logbox" id="tLog">等待启动…</div>
+          <div class="caption" id="tCkpt"></div>
+        </div>
+      </div>
+      <div style="grid-column:1/-1">
+        <div class="card" style="margin-top:14px">
+          <div class="row" style="align-items:center">
+            <h3 style="margin:0">run 对比 (跨 run 指标曲线)</h3>
+            <button onclick="refreshRunsCompare()" style="margin-left:auto">刷新</button>
+            <span class="caption" style="margin-left:10px">勾选多个 run 叠加曲线</span>
+          </div>
+          <div id="cmpRuns" style="margin-top:8px"></div>
+          <svg id="cmpChart" width="100%" height="180" viewBox="0 0 320 180"
+               preserveAspectRatio="none" style="display:block; margin-top:8px"></svg>
+          <div class="caption" id="cmpLegend" style="margin-top:4px"></div>
+          <table class="hist" id="cmpTable" style="display:none; margin-top:8px"></table>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="side">
+    <div class="tabs">
+      <button id="tab-lib" class="on" onclick="setSide('lib')">组件库</button>
+      <button id="tab-llm" onclick="setSide('llm')">LLM Prompt</button>
+      <button id="tab-edit" onclick="setSide('edit')">节点编辑</button>
+    </div>
+    <div class="pane" id="pane-lib">
+      <div class="status" style="margin-bottom:8px">
+        按框架收集的积木段 → 点 <b>＋</b> 拣入组装台; 整段 = 一键载入整张网络</div>
+      <div id="palette"></div>
+    </div>
+    <div class="pane" id="pane-llm" style="display:none">
+      <div class="row">
+        <select id="pmode">
+          <option value="describe">框架描述</option>
+          <option value="debug">找 bug</option>
+          <option value="tune">调参</option>
+        </select>
+        <button class="primary" onclick="genPrompt()">生成</button>
+        <button onclick="copyPrompt()">复制</button>
+      </div>
+      <div class="row"><textarea id="problem" rows="2"
+        placeholder="debug: 问题现象"></textarea></div>
+      <div class="row"><textarea id="tb" rows="2"
+        placeholder="debug: 报错/日志"></textarea></div>
+      <div class="row"><input id="metrics" style="width:100%"
+        placeholder='tune: {"ber":0.21,"psnr":28}'></div>
+      <div class="row"><input id="goal" style="width:100%"
+        value="tune 目标: 降低 BER 同时保持 PSNR"></div>
+      <textarea id="prompt" rows="14" readonly></textarea>
+      <div class="row" style="margin-top:8px">
+        <textarea id="reply" rows="5" placeholder="贴模型回复 (含 patch JSON)"></textarea>
+      </div>
+      <div class="row">
+        <button onclick="applyReply()">解析并套用补丁</button>
+        <span id="replyStatus" class="status"></span>
+      </div>
+    </div>
+    <div class="pane" id="pane-edit" style="display:none">
+      <div class="status">点击积木链节点进行编辑 (换积木/改参数)</div>
+      <div id="editBox"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const TYPE_COLOR = { IMAGE:'var(--c-image)', MESSAGE:'var(--c-msg)',
+  METRICS:'var(--c-metrics)', TENSOR:'var(--c-tensor)', WM_MODEL:'var(--err)',
+  PARAMS:'var(--dim)' };
+const CAT_COLOR = { basic:'#4f8cff', message:'#e0a33e', fusion:'#3fb96f',
+  head:'#e05e5e', attention:'#b573ff', auto:'#9aa3b2', util:'#9aa3b2' };
+const $ = id => document.getElementById(id);
+// 配方标题/备注是用户自由文本, 进 innerHTML 前必须转义 (公网无鉴权时防持久化 XSS)
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+let RECIPES=null, MODULES=null;
+let view='pipe', graph={nodes:[],links:[]}, blocksSpec=null, editSel=null, mixSpec=null;
+let COMPONENTS=null, benchSegs=[];
+let benchSide = {};          // 组装台已构建的两侧 NetSpec (encoder/decoder), 存配方用
+let benchSideVer = -1;       // benchSide 对应哪一版组装台状态 (存盘前最后一道核对)
+let benchVer = 0;            // 组装台状态版本: 异步构建返回时用来丢弃过期响应
+let CUSTOM = [];             // 自定义配方列表
+
+const API_BASE = '/functions/v1/app';   // 云端 Edge Function: 代理到真实后端并注入服务端令牌
+const TOKEN = new URLSearchParams(location.search).get('token') || '';
+if (TOKEN) sessionStorage.setItem('wmflow_token', TOKEN);
+function authHeaders() {
+  const t = TOKEN || sessionStorage.getItem('wmflow_token') || '';
+  return t ? {'X-Wmflow-Token': t} : {};
+}
+async function api(path, body) {
+  const opt = body
+    ? {method:'POST', headers:{'Content-Type':'application/json', ...authHeaders()},
+       body: JSON.stringify(body)}
+    : {method:'GET', headers:authHeaders()};
+  const r = await fetch(API_BASE + path, opt);
+  const data = await r.json().catch(() => null);
+  if (!r.ok) return {ok:false, error: (data && data.error) || ('HTTP '+r.status)};
+  return data || {ok:false, error:'空响应'};
+}
+
+/* ================= 画布 ================= */
+function renderGraph() {
+  const canvas = $('canvas');
+  [...canvas.querySelectorAll('.node')].forEach(n => n.remove());
+  const svg = $('links');
+  svg.innerHTML = '';
+  const pos = {};
+  for (const n of graph.nodes) {
+    const div = document.createElement('div');
+    div.className = 'node';
+    div.style.left = n.x+'px'; div.style.top = n.y+'px';
+    const color = n.dot || TYPE_COLOR[n.tint] || 'var(--acc)';
+    let ports = '';
+    (n.inputs||[]).forEach(p => {
+      const c = TYPE_COLOR[p.type] || '#888';
+      ports += `<div class="port-row in"><span class="port-dot"
+        style="background:${c}"></span><span class="ptype" style="color:${c}">${p.type}</span>
+        <span class="pname">${p.name}</span></div>`;
+    });
+    (n.outputs||[]).forEach(p => {
+      const c = TYPE_COLOR[p.type] || '#888';
+      ports += `<div class="port-row out"><span class="pname">${p.name}</span>
+        <span class="ptype" style="color:${c}">${p.type}</span>
+        <span class="port-dot" style="background:${c}"></span></div>`;
+    });
+    div.innerHTML = `
+      <div class="head"><span class="dot" style="background:${color}"></span>
+        ${n.title}<span class="badge">${n.badge||''}</span></div>
+      <div class="body">${ports}<div class="preview">${n.preview||''}</div>
+        <div class="caption">${n.caption||''}</div></div>`;
+    if (n.onclick) div.onclick = n.onclick;
+    canvas.appendChild(div);
+    // 精确测量端口锚点 (端口点相对节点的偏移)
+    pos[n.id] = {x:n.x, y:n.y, w:div.offsetWidth, inY:[], outY:[]};
+    div.querySelectorAll('.port-row.in').forEach((row,i) => {
+      pos[n.id].inY[i] = n.y + row.offsetTop + row.offsetHeight/2;
+    });
+    div.querySelectorAll('.port-row.out').forEach((row,i) => {
+      pos[n.id].outY[i] = n.y + row.offsetTop + row.offsetHeight/2;
+    });
+  }
+  for (const l of graph.links) {
+    const a = pos[l.from[0]], b = pos[l.to[0]];
+    if (!a || !b) continue;
+    const x1 = a.x + a.w, y1 = a.outY[l.from[1]] ?? a.y+40;
+    const x2 = b.x, y2 = b.inY[l.to[1]] ?? b.y+40;
+    const dx = Math.max(60, Math.abs(x2-x1)*0.45);
+    const p = document.createElementNS('http://www.w3.org/2000/svg','path');
+    p.setAttribute('d', `M ${x1} ${y1} C ${x1+dx} ${y1}, ${x2-dx} ${y2}, ${x2} ${y2}`);
+    p.setAttribute('fill','none');
+    p.setAttribute('stroke', TYPE_COLOR[l.type]||'#555');
+    p.setAttribute('stroke-width','2.5');
+    p.setAttribute('opacity','0.85');
+    svg.appendChild(p);
+  }
+}
+
+/* ================= 预览 ================= */
+function pvImage(png, caption) {
+  return `<img src="data:image/png;base64,${png}">` +
+    (caption ? `<div class="caption">${caption}</div>` : '');
+}
+function pvBits(bits, ref) {
+  let s = '<div class="bits">';
+  bits.forEach((b,i) => {
+    const match = ref ? (b===ref[i]) : true;
+    const col = !ref ? (b?'#e0a33e':'#3a4252') : (match ? (b?'#3fb96f':'#2c3340') : '#e05e5e');
+    s += `<i style="background:${col}" title="${i}:${b}"></i>`;
+  });
+  s += '</div>';
+  const cap = ref ? `比特 ${bits.length} · 红=错 (对比参考)` : `比特 ${bits.length}`;
+  return s + `<div class="caption">${cap}</div>`;
+}
+function pvKVs(obj) {
+  let s = '<div class="kvs">';
+  for (const [k,v] of Object.entries(obj))
+    s += `<div><div class="k">${k}</div><div class="v">${v}</div></div>`;
+  return s + '</div>';
+}
+function pvThumb(t) {
+  if (t.kind==='image' || t.kind==='feat')
+    return pvImage(t.png, t.kind==='feat'
+      ? `特征图 ${t.ch}ch · 均值热图 · 值域 ${t.range?.join('~')}`
+      : (t.psnr!=null ? `PSNR ${t.psnr} dB` : ''));
+  if (t.kind==='bits') return pvBits(t.bits, t.ref);
+  if (t.kind==='vec')
+    return `<div class="caption">logits: ${t.values.slice(0,12).join(', ')}…</div>`;
+  return '';
+}
+
+/* ================= 流水线 ================= */
+function pipeGraph(d) {
+  const N = d.nodes;
+  const g = {nodes:[], links:[]};
+  // 状态徽标: trained=载入训练权重 / LSB=确定性算法嵌入 / untrained=随机权重仅演示结构
+  const st = d.model_status || (d.trained ? 'trained' : 'untrained');
+  const badge = st === 'trained' ? 'trained' : (st === 'algorithmic' ? 'LSB 算法' : 'untrained');
+  const col = i => 40 + i*300;
+  g.nodes.push({id:'cover', x:col(0), y:40, title:'Cover 载体输入',
+    tint:'IMAGE', badge:'INPUT',
+    outputs:[{name:'image', type:'IMAGE'}], preview:pvImage(N.cover.png)});
+  g.nodes.push({id:'msg', x:col(0), y:360, title:'Message 消息输入',
+    tint:'MESSAGE', badge:'INPUT',
+    outputs:[{name:'bits', type:'MESSAGE'}], preview:pvBits(N.message.bits)});
+  g.nodes.push({id:'embed', x:col(1), y:40, title:'Embed 嵌入',
+    tint:'IMAGE', badge,
+    inputs:[{name:'cover', type:'IMAGE'},{name:'msg', type:'MESSAGE'}],
+    outputs:[{name:'image', type:'IMAGE'}],
+    preview:pvImage(N.embedded.png, `PSNR ${N.embedded.psnr} dB vs 载体`)});
+  g.nodes.push({id:'atk', x:col(2), y:40, title:'Attack 攻击链',
+    tint:'IMAGE',
+    inputs:[{name:'image', type:'IMAGE'}],
+    outputs:[{name:'image', type:'IMAGE'}],
+    preview:pvImage(N.attacked.png, `PSNR ${N.attacked.psnr} dB`),
+    caption: Object.keys(d.attack_params||{}).length
+      ? JSON.stringify(d.attack_params) : 'layer=none, preset=none'});
+  g.nodes.push({id:'dec', x:col(3), y:40, title:'Decode 提取',
+    tint:'MESSAGE', badge,
+    inputs:[{name:'image', type:'IMAGE'}],
+    outputs:[{name:'bits', type:'MESSAGE'}],
+    preview:pvBits(N.decoded.bits, N.decoded.ref)});
+  g.nodes.push({id:'met', x:col(4), y:40, title:'Metrics 度量',
+    tint:'METRICS',
+    inputs:[{name:'ref', type:'MESSAGE'},{name:'dec', type:'MESSAGE'}],
+    outputs:[{name:'metrics', type:'METRICS'}],
+    preview:pvKVs(N.metrics)});
+  g.links = [
+    {from:['cover',0], to:['embed',0], type:'IMAGE'},
+    {from:['msg',0], to:['embed',1], type:'MESSAGE'},
+    {from:['embed',0], to:['atk',0], type:'IMAGE'},
+    {from:['atk',0], to:['dec',0], type:'IMAGE'},
+    {from:['msg',0], to:['met',0], type:'MESSAGE'},
+    {from:['dec',0], to:['met',1], type:'MESSAGE'},
+  ];
+  return g;
+}
+
+async function runDemo() {
+  $('pipeStatus').textContent = '服务器运行中...';
+  $('pipeStatus').className = 'status';
+  let cover_upload = null;
+  const f = $('cover').files[0];
+  if (f) cover_upload = await new Promise(res => {
+    const r = new FileReader();
+    r.onload = () => res(r.result); r.readAsDataURL(f);
+  });
+  const fwv = $('fw').value;
+  const isCustom = fwv.startsWith('custom:');
+  const d = await api('/api/run_demo', {
+    framework: isCustom ? 'custom' : fwv, custom_recipe: isCustom ? fwv.slice(7) : null,
+    layer: $('layer').value,
+    preset: $('preset').value, strength: +$('strength').value,
+    seed: +$('seed').value, cover_upload,
+    ckpt_path: $('ckpt').value || null,
+    enc_spec: mixSpec ? mixSpec.enc : null,
+    dec_spec: mixSpec ? mixSpec.dec : null });
+  if (!d.ok) {
+    $('pipeStatus').textContent = d.error || '失败';
+    $('pipeStatus').className = 'status err'; return;
+  }
+  graph = pipeGraph(d);
+  renderGraph();
+  const mst = d.model_status || (d.trained ? 'trained' : 'untrained');
+  $('pipeStatus').innerHTML = `✓ 完成 · BER <b>${d.nodes.metrics.ber}</b>` +
+    (mst === 'trained' ? ' · <b>已训练权重</b>' : '') +
+    (mixSpec ? ` · <b>${mixSpec.label}</b> (混搭)` : '') +
+    (isCustom ? ` · <b>${esc(fwv.slice(7))}</b> (我的配方)` : '') +
+    (d.structure_note ? ` · <span style="color:var(--warn)">${esc(d.structure_note)}</span>` : '') +
+    (mst === 'untrained' ? ' · <span style="color:var(--warn)">结构演示 (随机权重)</span>' : '');
+  $('pipeStatus').className = 'status ok';
+}
+
+async function refreshRuns() {
+  const r = await api('/api/runs');
+  const sel = $('ckpt');
+  sel.innerHTML = '<option value="">未训练</option>' +
+    r.runs.map(x => `<option value="${esc(x.ckpt)}">${esc(x.run)}</option>`).join('');
+}
+
+/* ================= 组件库 + 组装台 ================= */
+async function loadComponents() {
+  if (COMPONENTS) return COMPONENTS;
+  COMPONENTS = await api('/api/components');
+  return COMPONENTS;
+}
+
+function segCardHTML(fw, part, seg) {
+  const io = (seg.in.length ? 'in ' + seg.in.map(s=>JSON.stringify(s).replace(/[\",]/g,'')).join(' ') : '') +
+    ' → ' + (seg.out.length ? seg.out.map(s=>JSON.stringify(s).replace(/[\",]/g,'')).join(' ') : '?');
+  return `<div class="seg-card">
+    <button onclick="addSeg('${fw}','${part}','${seg.key}')">＋</button>
+    <div class="t">${seg.label}<span class="f">${fw}.${part}</span></div>
+    <div class="d">${seg.types}</div>
+    <div class="io">${io}</div>
+    <div class="d" style="opacity:.75">${seg.layers}</div>
+  </div>`;
+}
+
+async function renderPalette() {
+  await loadComponents();
+  await refreshCustom();
+  let h = '';
+  h += `<div class="pal-group"><h4>我的配方 (自定义)
+    <span class="mini" onclick="importCustom()">导入 JSON</span></h4>`;
+  h += CUSTOM.length
+    ? CUSTOM.map(customCardHTML).join('')
+    : `<div class="status" style="font-size:11px">还没有 — 组装台搭好后点「💾 存为配方」</div>`;
+  h += '</div>';
+  for (const g of COMPONENTS.groups) {
+    h += `<div class="pal-group"><h4>${g.framework}
+      <span class="mini" onclick="loadWhole('${g.framework}','encoder')">整段载入 enc</span>
+      <span class="mini" onclick="loadWhole('${g.framework}','decoder')">整段载入 dec</span></h4>`;
+    for (const part of ['encoder','decoder']) {
+      h += `<div class="d" style="font-size:10px;color:var(--dim);margin:2px 0 4px">— ${part} —</div>`;
+      for (const seg of g[part]) h += segCardHTML(g.framework, part, seg);
+    }
+    h += '</div>';
+  }
+  h += `<div class="pal-group"><h4>自由单积木</h4>`;
+  for (const seg of COMPONENTS.modules) h += segCardHTML('generic','any',seg);
+  h += '</div>';
+  $('palette').innerHTML = h;
+}
+
+function findSeg(fw, part, key) {
+  if (fw === 'generic') return COMPONENTS.modules.find(s => s.key === key);
+  const g = COMPONENTS.groups.find(x => x.framework === fw);
+  return (g[part] || []).find(s => s.key === key);
+}
+
+function addSeg(fw, part, key) {
+  const seg = findSeg(fw, part, key);
+  benchSegs.push(JSON.parse(JSON.stringify(seg)));
+  benchSide = {};                 // 台子一变, 已构建的 spec 立即失效, 防存错配方
+  benchVer++;
+  renderBenchStrip();
+}
+function loadWhole(fw, part) {
+  const g = COMPONENTS.groups.find(x => x.framework === fw);
+  benchSegs = JSON.parse(JSON.stringify(g[part]));
+  benchSide = {}; benchVer++;
+  renderBenchStrip();
+  buildBench();
+}
+function moveSeg(i, d) {
+  const j = i + d;
+  if (j < 0 || j >= benchSegs.length) return;
+  [benchSegs[i], benchSegs[j]] = [benchSegs[j], benchSegs[i]];
+  benchSide = {}; benchVer++;
+  renderBenchStrip();
+}
+function delSeg(i) {
+  benchSegs.splice(i, 1);
+  benchSide = {}; benchVer++;
+  renderBenchStrip();
+}
+function benchTouch() {               // 台子/参数一变: 缓存作废 + 版本 +1 (作废在途响应)
+  benchSide = {};
+  benchVer++;
+}
+function benchInvalidate() {          // 模式/消息长/尺寸一改, 已构建的 spec 就作废
+  benchTouch();
+  const st = $('blockStatus');
+  if (st) { st.textContent = '参数已改, 请重新构建校验'; st.className = 'status'; }
+}
+function benchClear() {
+  benchSegs = []; benchSide = {}; benchVer++; blocksSpec = null;
+  renderBenchStrip(); drawBlocks({});
+}
+
+function renderBenchStrip() {
+  const el = $('benchStrip');
+  if (!benchSegs.length) {
+    el.innerHTML = '<span class="status">组装台空: 从右侧组件库点「＋」拣段 (整段载入可直接建整网)</span>';
+    return;
+  }
+  el.innerHTML = benchSegs.map((s,i) => `<div class="chip">
+    <span class="op" onclick="moveSeg(${i},-1)">▲</span>
+    <span class="op" onclick="moveSeg(${i},1)">▼</span>
+    <b>${s.label}</b>
+    <span style="color:var(--dim)">${s.types}</span>
+    <span class="op x" onclick="delSeg(${i})">✕</span>
+  </div>`).join('<span style="color:#3a4252;align-self:center">→</span>');
+}
+
+async function buildBench() {
+  const ver = ++benchVer;                        // 本次构建对应的台子版本
+  const segSnap = JSON.stringify(benchSegs);
+  const pSnap = [$('benchMode').value, +$('benchMsgLen').value, +$('benchSize').value];
+  const r = await api('/api/assemble', {
+    mode: pSnap[0], msg_len: pSnap[1], size: pSnap[2],
+    segments: benchSegs});
+  // 响应在途时台子/参数被改过 → 丢弃过期结果, 别把旧 spec 写回缓存
+  if (ver !== benchVer || JSON.stringify(benchSegs) !== segSnap ||
+      $('benchMode').value !== pSnap[0] ||
+      +$('benchMsgLen').value !== pSnap[1] ||
+      +$('benchSize').value !== pSnap[2]) return null;
+  if (!r.ok) {
+    const part = $('benchMode').value === 'encoder' ? 'encoder' : 'decoder';
+    delete benchSide[part];        // 构建失败: 该侧缓存作废, 别把旧 spec 存成配方
+    $('blockStatus').textContent = '构建失败: ' + r.error;
+    $('blockStatus').className = 'status err';
+    return null;
+  }
+  blocksSpec = r.spec;
+  benchSide['message' in r.spec.input ? 'encoder' : 'decoder'] = r.spec;
+  benchSideVer = benchVer;        // 标记缓存对应的台子版本
+  drawBlocks({});
+  $('blockStatus').innerHTML = `✓ 构建通过 · 输出 ${JSON.stringify(r.report.out_shape)}` +
+    (r.report.auto_adapters.length
+      ? ` · 自动适配 ${r.report.auto_adapters.length} 处` : '');
+  $('blockStatus').className = 'status ok';
+  return r;
+}
+
+function benchPipe(side) {
+  if (!blocksSpec) {
+    $('blockStatus').textContent = '先构建 (🔧 构建校验)';
+    $('blockStatus').className = 'status err';
+    return;
+  }
+  const part = $('benchMode').value;
+  mixSpec = {
+    enc: side === 'enc' ? blocksSpec : (RECIPES['hidden'] ? RECIPES['hidden'].encoder : null),
+    dec: side === 'dec' ? blocksSpec : (RECIPES['hidden'] ? RECIPES['hidden'].decoder : null),
+    label: `组装台(${part}) 作 ${side}`};
+  if (!mixSpec.enc || !mixSpec.dec) return;
+  setView('pipe');
+  setTimeout(runDemo, 60);
+}
+
+function drawBlocks(thumbs) {
+  const g = {nodes:[], links:[]};
+  if (!blocksSpec) {                 // 组装台被清空: 清画布并提示, 别读 null.input
+    graph = g; renderGraph();
+    const st = $('blockStatus');
+    if (st) { st.textContent = '组装台为空, 从右侧组件库拣段后点「构建校验」'; st.className = 'status'; }
+    return;
+  }
+  const isEnc = !!blocksSpec.input.message;
+  const inIds = {};
+  let y = 40;
+  for (const [name, shape] of Object.entries(blocksSpec.input)) {
+    const id = 'in_'+name; inIds[name] = id;
+    const t = thumbs[name] ? pvThumb(thumbs[name])
+      : `<div class="caption">shape ${JSON.stringify(shape)}</div>`;
+    g.nodes.push({id, x:40, y, title:`输入 ${name}`,
+      tint: name==='message'?'MESSAGE':'IMAGE', badge:'INPUT',
+      outputs:[{name, type: name==='message'?'MESSAGE':'TENSOR'}], preview:t});
+    y += 250;
+  }
+  const colX = i => 340 + i*272;
+  const msgRowY = 40, mainRowY = isEnc ? 280 : 80;
+  let prevId = 'in_' + Object.keys(blocksSpec.input)[0];
+  blocksSpec.modules.forEach((m,i) => {
+    const t = thumbs[m.id];
+    const md = MODULES[m.type] || {layers:'', category:'basic'};
+    const cat = md.category || 'basic';
+    const outType = m.type==='bit_head' ? 'MESSAGE'
+      : (m.type==='residual_add' ? 'IMAGE' : 'TENSOR');
+    const ins = [];
+    const frm = m.from && m.from.length ? m.from : [prevId.replace(/^in_/,'')];
+    const fromIds = frm.map(f => inIds[f] ? inIds[f] : f);
+    fromIds.forEach(f => ins.push({name:f, type:
+      f==='in_message'||f==='message'?'MESSAGE':
+      (f==='in_image'||f==='image'?'IMAGE':'TENSOR')}));
+    // message 处理块抬到上排, 其余主排 —— encoder/decoder 结构一眼可辨
+    const rowY = (cat==='message') ? msgRowY : mainRowY;
+    const outLabel = m.type==='residual_add' ? 'wm(x+cover)'
+      : (m.type==='bit_head' ? 'logits' : 'out');
+    g.nodes.push({
+      id:m.id, x:colX(i), y:rowY, title:`${m.id} · ${m.type}`,
+      tint: outType, dot: CAT_COLOR[cat],
+      badge:(t&&t.shape)?JSON.stringify(t.shape).replace(/[\",]/g,''):'',
+      inputs: ins,
+      outputs:[{name:outLabel, type: outType}],
+      preview: t ? pvThumb(t) : '',
+      caption: md.layers,
+      onclick: () => openEdit(m.id),
+    });
+    fromIds.forEach((f,k) => g.links.push({from:[f,0], to:[m.id,k],
+      type: ins[k].type}));
+    prevId = m.id;
+  });
+  graph = g; renderGraph();
+  $('blockStatus').innerHTML = isEnc
+    ? '结构特征: <b>双输入汇合</b> (image+message → msg_map·concat) · 编码主干 · <b>残差加回 cover</b>'
+    : '结构特征: <b>单输入</b> 下采样主干 · <b>bit_head 出 logits</b> (无图像输出)';
+  $('blockStatus').className = 'status';
+}
+
+async function runTrace() {
+  if (!blocksSpec) {
+    const r = await buildBench();
+    if (!r) return;
+  }
+  $('blockStatus').textContent = '追踪中...';
+  const d = await api('/api/trace', {spec: blocksSpec});
+  if (!d.ok) {
+    $('blockStatus').textContent = d.error; $('blockStatus').className='status err';
+    return;
+  }
+  drawBlocks(d.thumbs);
+  $('blockStatus').innerHTML += ` · ✓ 逐积木输出已显示 (${d.output})`;
+  $('blockStatus').className = 'status ok';
+}
+
+/* ================= 节点编辑 ================= */
+function openEdit(mid) {
+  if (view !== 'blocks') return;
+  setSide('edit');
+  const m = blocksSpec.modules.find(x => x.id === mid);
+  editSel = mid;
+  const opts = Object.keys(MODULES).map(t =>
+    `<option ${t===m.type?'selected':''}>${t}</option>`).join('');
+  $('editBox').innerHTML = `
+    <h3 style="margin:4px 0 10px">${mid}</h3>
+    <div class="row">积木类型 <select id="editType" style="flex:1">${opts}</select></div>
+    <div class="row">参数 (JSON)
+      <textarea id="editParams" rows="4">${JSON.stringify(m.params||{})}</textarea></div>
+    <div class="row"><button class="primary" onclick="applyEdit()">套用 (自动适配)</button>
+      <span id="editStatus" class="status"></span></div>
+    <div class="caption">${(MODULES[m.type]||{}).layers||''}</div>`;
+}
+
+async function applyEdit() {
+  let params;
+  try {
+    params = JSON.parse($('editParams').value || '{}');
+  } catch (e) {
+    $('editStatus').textContent = '参数 JSON 解析失败: ' + e.message;
+    $('editStatus').className = 'status err';
+    return;
+  }
+  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+    $('editStatus').textContent = '参数须为 JSON 对象, 如 {"out_ch": 32}';
+    $('editStatus').className = 'status err';
+    return;
+  }
+  const patch = [{id: editSel, replace_type: $('editType').value, params}];
+  const ver = benchVer;
+  const r = await api('/api/swap', {spec: blocksSpec, patch});
+  if (!r.ok) { $('editStatus').textContent = r.error; $('editStatus').className='status err'; return; }
+  if (ver !== benchVer) {          // 请求在途时台子被改过 → 丢弃, 免覆盖新状态
+    $('editStatus').textContent = '组装台已变更, 本次补丁丢弃, 请重试';
+    $('editStatus').className = 'status err';
+    return;
+  }
+  benchVer++; benchSide = {};      // 结构变了: 在途构建作废, 缓存重写
+  blocksSpec = r.spec;
+  benchSide['message' in r.spec.input ? 'encoder' : 'decoder'] = r.spec;
+  benchSideVer = benchVer;        // 标记缓存对应的台子版本
+  drawBlocks({});
+  $('editStatus').textContent = '✓ 已套用, 自动适配完成';
+  $('editStatus').className = 'status ok';
+}
+
+/* ================= 自定义配方 (我的配方) ================= */
+async function refreshCustom() {
+  const r = await api('/api/recipe_list');
+  CUSTOM = (r && r.ok && r.recipes) ? r.recipes : [];
+  renderFwOptions();
+  if ($('tFw')) renderTrainFwOptions();
+  return CUSTOM;
+}
+function renderFwOptions() {
+  const sel = $('fw');
+  let grp = $('fwCustom');
+  if (!CUSTOM || !CUSTOM.length) {          // 空组会留个秃标题, 直接摘掉
+    if (grp) grp.remove();
+    return;
+  }
+  if (!grp) {
+    grp = document.createElement('optgroup');
+    grp.id = 'fwCustom'; grp.label = '我的配方 (自定义)';
+    sel.appendChild(grp);
+  }
+  grp.innerHTML = CUSTOM.map(r =>
+    `<option value="custom:${esc(r.name)}">${esc(r.title)} · ${esc(r.msg_len)}bit</option>`).join('');
+}
+function customCardHTML(r) {
+  const io = `${esc(r.msg_len)}bit · ${esc(r.size)}² · enc ${esc(r.n_modules[0])} 块 / dec ${esc(r.n_modules[1])} 块`;
+  const src = (r.source && r.source.kind)
+    ? ` · 来自${r.source.kind === 'assemble' ? '组装台' : esc(r.source.kind)}` : '';
+  return `<div class="seg-card rec-card">
+    <div class="t">${esc(r.title)}<span class="f">custom</span></div>
+    <div class="d">${io}${src}</div>
+    ${r.note ? `<div class="d" style="opacity:.8">${esc(r.note)}</div>` : ''}
+    <div class="mini-row">
+      <button onclick="loadCustomSide('enc',decodeURIComponent('${encodeURIComponent(r.name)}'))">载入 enc</button>
+      <button onclick="loadCustomSide('dec',decodeURIComponent('${encodeURIComponent(r.name)}'))">载入 dec</button>
+      <button onclick="useCustomPipe(decodeURIComponent('${encodeURIComponent(r.name)}'))">▶ 流水线</button>
+      <button onclick="exportCustom(decodeURIComponent('${encodeURIComponent(r.name)}'))">导出</button>
+      <button class="danger" onclick="delCustom(decodeURIComponent('${encodeURIComponent(r.name)}'))">删除</button>
+    </div></div>`;
+}
+async function loadCustomSide(side, name) {
+  const r = await api('/api/recipe_get', {name});
+  const st = $('blockStatus');
+  if (!r.ok) { st.textContent = r.error; st.className = 'status err'; return; }
+  const part = side === 'enc' ? 'encoder' : 'decoder';
+  const spec = r.recipe[part];
+  const isEnc = !!spec.input.message;
+  $('benchMode').value = isEnc ? 'encoder' : 'decoder';
+  $('benchSize').value = spec.input.image[1];
+  if (isEnc) $('benchMsgLen').value = spec.input.message[0];
+  blocksSpec = spec;
+  benchSide = {}; benchVer++;            // 整台被这条配方替换, 只有载入的这侧算数
+  benchSide[part] = spec; benchSideVer = benchVer;
+  benchSegs = JSON.parse(JSON.stringify((r.segments || {})[part] || []));
+  renderBenchStrip(); drawBlocks({});
+  st.innerHTML = `✓ 已载入「${esc(r.recipe.title)}」的 <b>${part}</b> 侧 (段已拆回组装台, 可继续拣段/追踪)`;
+  st.className = 'status ok';
+}
+function useCustomPipe(name) {
+  setView('pipe');
+  setTimeout(() => { $('fw').value = `custom:${name}`; mixSpec = null; runDemo(); }, 60);
+}
+async function delCustom(name) {
+  if (!confirm(`删除自定义配方「${name}」? (只删服务器上这条记录, 不动内置配方)`)) return;
+  const r = await api('/api/recipe_delete', {name});
+  if (!r.ok) { alert(r.error); return; }
+  if ($('fw').value === `custom:${name}`) $('fw').value = 'hidden';
+  await refreshCustom(); renderPalette();
+}
+
+function sideSelectHTML(id, part) {
+  const has = !!benchSide[part];
+  let opts = `<option value="bench" ${has ? 'selected' : 'disabled'}>` +
+    `组装台当前 ${part}${has ? '' : ' (未构建)'}</option>`;
+  for (const fw of Object.keys(RECIPES))
+    opts += `<option value="fw:${fw}" ${!has && fw === 'hidden' ? 'selected' : ''}>内置 ${fw}</option>`;
+  for (const c of CUSTOM) opts += `<option value="cus:${c.name}">我的配方 ${c.name}</option>`;
+  return `<select id="${id}">${opts}</select>`;
+}
+function openSaveRecipe() {
+  if (!benchSide.encoder && !benchSide.decoder) {
+    const st = $('blockStatus');
+    st.textContent = '先在组装台搭一段 (🔧 构建校验) 再存配方'; st.className = 'status err';
+    return;
+  }
+  openDlg('存为自定义配方', `
+    <div class="kv-form">
+      <label>配方名</label><input id="svName" value="my_${Date.now().toString().slice(-5)}">
+      <label>显示标题</label><input id="svTitle" placeholder="留空=用配方名">
+      <label>备注</label><input id="svNote" placeholder="如: hidden.fusion + videoseal.res 混搭">
+      <label>encoder 侧</label>${sideSelectHTML('svEnc', 'encoder')}
+      <label>decoder 侧</label>${sideSelectHTML('svDec', 'decoder')}
+      <label>覆盖同名</label><input type="checkbox" id="svOv" style="width:auto">
+    </div>
+    <div class="caption">两侧来源可各选: 组装台当前 / 内置框架的整段 / 已存配方。
+      存盘前自动对齐 decoder 的 bit_head 消息长并 build 校验, 失败不落盘。</div>`,
+    doSaveRecipe, '保存');
+}
+function sidePayload(v) {
+  if (v === 'bench') return {kind: 'bench'};
+  if (v.startsWith('fw:')) return {kind: 'framework', framework: v.slice(3)};
+  return {kind: 'custom', name: v.slice(4)};
+}
+async function doSaveRecipe() {
+  const enc = sidePayload($('svEnc').value);
+  const dec = sidePayload($('svDec').value);
+  // 最后一道核对: 组装台侧的缓存必须对应当前这版台子, 否则拒绝存盘
+  if ((enc.kind === 'bench' || dec.kind === 'bench') && benchSideVer !== benchVer) {
+    const st = $('dlgStatus');
+    st.textContent = '组装台在存盘前已变更, 请重新「构建校验」；或把该侧换成内置/已存配方';
+    st.className = 'status err';
+    return;
+  }
+  if (enc.kind === 'bench') enc.spec = benchSide.encoder;
+  if (dec.kind === 'bench') dec.spec = benchSide.decoder;
+  const r = await api('/api/recipe_save', {
+    name: $('svName').value.trim(), title: $('svTitle').value.trim() || null,
+    note: $('svNote').value.trim(), overwrite: $('svOv').checked,
+    encoder: enc, decoder: dec,
+    source: {kind: 'assemble', mode: $('benchMode').value,
+             segments: benchSegs.map(s => s.label)}});
+  const st = $('dlgStatus');
+  if (!r.ok) { st.textContent = r.error; st.className = 'status err'; return; }
+  st.textContent = '✓ 已保存 ' + r.recipe.name; st.className = 'status ok';
+  await refreshCustom(); renderPalette();
+  setTimeout(closeDlg, 700);
+}
+async function exportCustom(name) {
+  const r = await api('/api/recipe_export', {name});
+  if (!r.ok) { alert(r.error); return; }
+  window.__exportJson = r.json; window.__exportName = r.filename;
+  openDlg('导出配方: ' + name, `
+    <div class="caption">文件 ${esc(r.filename)} — 可复制存档, 或整段贴到别处「导入 JSON」</div>
+    <textarea id="expJson" rows="18" readonly></textarea>
+    <div class="row"><button onclick="copyExport()">复制</button>
+      <button onclick="downloadExport()">下载 .json</button></div>`, null);
+  $('expJson').value = r.json;
+}
+function copyExport() { navigator.clipboard.writeText(window.__exportJson || ''); }
+function downloadExport() {
+  const blob = new Blob([window.__exportJson || ''], {type: 'application/json'});
+  const a = document.createElement('a');
+  const url = URL.createObjectURL(blob);
+  a.href = url; a.download = window.__exportName || 'recipe.json';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);   // 同步 revoke 可能让下载落空
+}
+function importCustom() {
+  openDlg('导入配方 JSON', `
+    <div class="row"><label>配方名 <input id="impName" placeholder="留空=用 JSON 内的 name"></label>
+      <label><input type="checkbox" id="impOv"> 覆盖同名</label></div>
+    <textarea id="impJson" rows="14" placeholder='{"encoder": {...}, "decoder": {...}}'></textarea>
+    <div class="caption">接受: 本库导出的完整记录 / {encoder,decoder} 两段 NetSpec / {recipe:{...}}。
+      导入前一律 build 校验, 坏结构不入库。</div>`, doImport, '导入');
+}
+async function doImport() {
+  const r = await api('/api/recipe_import', {json: $('impJson').value,
+    name: $('impName').value.trim() || null, overwrite: $('impOv').checked});
+  const st = $('dlgStatus');
+  if (!r.ok) { st.textContent = r.error; st.className = 'status err'; return; }
+  st.textContent = '✓ 已导入 ' + r.recipe.name; st.className = 'status ok';
+  await refreshCustom(); renderPalette(); setTimeout(closeDlg, 700);
+}
+
+/* ================= 通用对话框 ================= */
+function openDlg(title, html, onOk, okLabel) {
+  $('dlgTitle').textContent = title;
+  $('dlgBody').innerHTML = html;
+  $('dlgOk').style.display = onOk ? '' : 'none';
+  $('dlgOk').textContent = okLabel || '确定';
+  $('dlgOk').onclick = onOk || closeDlg;
+  $('dlgStatus').textContent = '';
+  $('dlg').style.display = 'flex';
+}
+function closeDlg() { $('dlg').style.display = 'none'; }
+
+/* ================= 训练 ================= */
+const ATTACKS = ['none','gaussian_noise','blur','jpeg_approx','crop_resize','dropout','combo'];
+function initTrainUI() {
+  $('atkChecks').innerHTML = ATTACKS.map(a =>
+    `<label class="chk"><input type="checkbox" value="${a}"
+      ${a==='combo'?'checked':''}> ${a}</label>`).join('');
+  renderTrainFwOptions();
+  fsScan();
+  refreshRunsCompare();
+}
+
+async function fsScan() {
+  const path = $('dsPath').value.trim();
+  const r = await api('/api/fs', {path});
+  const el = $('fsList');
+  // 目录名/路径来自服务器文件系统 (外部输入), 一律用 DOM 文本节点, 不拼 HTML 串:
+  // 内联 onclick 里的 encodeURIComponent 不编码单引号, 仍能被文件名逃逸出 JS。
+  el.innerHTML = '';
+  if (r.error) {
+    const d = document.createElement('div');
+    d.className = 'status err'; d.textContent = r.error;
+    el.appendChild(d); return;
+  }
+  if (r.roots) {
+    if (!r.roots.length) {          // 服务器上没有可浏览根目录: 别把 undefined 再喂给 fsScan
+      const d = document.createElement('div');
+      d.className = 'status err';
+      d.textContent = '没有可浏览的根目录 (检查服务器路径或 WMFLOW_FS_ROOTS)';
+      el.appendChild(d); return;
+    }
+    $('dsPath').value = r.roots[0];
+    return fsScan();
+  }
+  const head = document.createElement('div');
+  head.className = 'row';
+  const b = document.createElement('b');
+  b.style.fontSize = '12px'; b.textContent = r.path;
+  const sp = document.createElement('span');
+  sp.className = 'status'; sp.textContent = `本目录图片: ${r.n_images}`;
+  head.append(b, sp); el.appendChild(head);
+  for (const d of r.dirs) {
+    const row = document.createElement('div');
+    row.className = 'dirrow';
+    row.addEventListener('click', () => fsEnter(d.path));   // 闭包传原始路径
+    row.append('📁 ' + d.name);
+    const n = document.createElement('span');
+    n.className = 'n'; n.textContent = `${d.n_images} 图`;
+    row.appendChild(n);
+    el.appendChild(row);
+  }
+  if (!r.dirs.length) {
+    const d = document.createElement('div');
+    d.className = 'status'; d.textContent = '（无子目录）';
+    el.appendChild(d);
+  }
+}
+function fsEnter(p) { $('dsPath').value = p; fsScan(); }
+function fsUp() {
+  const p = $('dsPath').value.trim().replace(/\/+$/,'');
+  $('dsPath').value = p.substring(0, p.lastIndexOf('/')) || '/';
+  fsScan();
+}
+
+async function trainStart() {
+  const attacks = [...$('atkChecks').querySelectorAll('input:checked')]
+    .map(x => x.value);
+  const cfg = {
+    dataset_path: $('dsPath').value.trim(),
+    n_images: +$('nImages').value, size: +$('dsSize').value,
+    framework: $('tFw').value,
+    epochs: +$('tEpochs').value, batch_size: +$('tBatch').value,
+    lr: +$('tLr').value, strength: +$('tStrength').value,
+    w_img: +$('tWimg').value, w_msg: +$('tWmsg').value,
+    seed: +$('tSeed').value, val_ratio: +$('tValRatio').value, attacks };
+  const r = await api('/api/train_start', cfg);
+  if (!r.ok) { $('tStatus').textContent = r.error; $('tStatus').className='status err'; return; }
+  $('tStatus').textContent = '训练中…'; $('tStatus').className='status ok';
+}
+async function trainStop() {
+  await api('/api/train_stop', {});
+  $('tStatus').textContent = '停止信号已发';
+}
+
+let trainTimer = null;
+function renderTrainFwOptions() {
+  const sel = $('tFw'); if (!sel) return;
+  let grp = $('tFwCustom');
+  if (!CUSTOM || !CUSTOM.length) { if (grp) grp.remove(); onTrainFwChange(); return; }
+  if (!grp) {
+    grp = document.createElement('optgroup');
+    grp.id = 'tFwCustom'; grp.label = '我的配方 (自定义)';
+    sel.appendChild(grp);
+  }
+  grp.innerHTML = CUSTOM.map(r =>
+    `<option value="custom:${esc(r.name)}">${esc(r.title)} · ${esc(r.msg_len)}bit</option>`).join('');
+  onTrainFwChange();
+}
+// 选自定义配方时: 尺寸由配方固定 (禁用输入), 并说明"训练从零随机初始化"
+function onTrainFwChange() {
+  const v = $('tFw').value, sizeEl = $('dsSize'), hint = $('tFwHint');
+  if (v.startsWith('custom:')) {
+    const r = CUSTOM.find(x => 'custom:' + x.name === v);
+    if (r) { sizeEl.value = r.size; sizeEl.disabled = true; }
+    if (hint) hint.textContent = r
+      ? `配方结构固定 ${r.size}² / ${r.msg_len}bit；训练从零随机初始化权重 (配方只定结构)`
+      : '配方已删除, 请重选';
+  } else {
+    sizeEl.disabled = false;
+    if (hint) hint.textContent = '训练从零随机初始化权重';
+  }
+}
+function drawCurves(hist) {
+  const svg = $('tChart');
+  if (!hist.length) {
+    svg.innerHTML = '';
+    return;
+  }
+  const W = 320, H = 160, P = 10;      // viewBox 尺寸与内边距
+  const iw = W - P * 2, ih = H - P * 2;
+  const xs = i => hist.length === 1 ? W / 2 : P + i / (hist.length - 1) * iw;
+  const yb = v => H - P - Math.min(1, Math.max(0, v)) * ih;   // ber 右轴 0..1
+  const maxLoss = Math.max(...hist.map(x => +x.loss || 0), 1e-6);
+  // 网格线 (0/50/100%)
+  const grid = [0, 0.5, 1].map(t => {
+    const y = (H - P - t * ih).toFixed(1);
+    return `<line x1="${P}" y1="${y}" x2="${W - P}" y2="${y}" stroke="var(--line)" stroke-dasharray="2,3"/>`;
+  }).join('');
+  // loss 轴按最大值归一, BER 直接用 0..1
+  const lossPts = hist.map((x, i) =>
+    [xs(i), H - P - Math.min(+x.loss || 0, maxLoss) / maxLoss * ih]);
+  const lossPath = 'M' + lossPts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join('L');
+  const berKey = x => (x.val_ber ?? x.train_ber ?? x.ber);
+  const berPts = hist.map((x, i) => [xs(i), yb(+berKey(x) || 0)]);
+  const berPath = 'M' + berPts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join('L');
+  const dots = berPts.map(p =>
+    `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2" fill="#ff8a4d"/>`).join('');
+  svg.innerHTML = grid +
+    `<path d="${lossPath}" fill="none" stroke="#4da3ff" stroke-width="1.5"/>` +
+    `<path d="${berPath}" fill="none" stroke="#ff8a4d" stroke-width="1.5"/>` + dots +
+    `<text x="${P}" y="${H - 1}" font-size="8" fill="var(--dim)">ep1</text>` +
+    `<text x="${P + iw - 20}" y="${H - 1}" font-size="8" fill="var(--dim)">ep${hist[hist.length - 1].epoch}</text>` +
+    `<text x="${P}" y="${P - 2 + 8}" font-size="8" fill="#4da3ff">loss≤${maxLoss.toFixed(2)}</text>`;
+}
+async function trainPoll() {
+  if (view !== 'train') return;
+  const r = await api('/api/train_status');
+  const s = r.state;
+  const pct = s.progress.total_steps
+    ? ((s.progress.epoch-1) * s.progress.total_steps + s.progress.step)
+      / (s.progress.total_steps * (s.config.epochs||1)) * 100 : 0;
+  $('tBar').style.width = Math.min(100, pct).toFixed(1) + '%';
+  $('tProg').textContent = s.running
+    ? `epoch ${s.progress.epoch}/${s.config.epochs} · step ${s.progress.step}/${s.progress.total_steps} · ${Math.round(s.elapsed)}s`
+    : (s.error ? '出错' : (s.history.length ? '完成' : '未开始'));
+  $('tLog').textContent = s.log.join('\n') || '等待启动…';
+  $('tLog').scrollTop = $('tLog').scrollHeight;
+  const h = $('tHist');
+  h.innerHTML = '<tr><th>ep</th><th>loss</th><th>img</th><th>msg</th><th>val_ber</th></tr>' +
+    s.history.map(x => `<tr><td>${esc(x.epoch)}</td><td>${esc(x.loss)}</td>
+      <td>${esc(x.loss_img)}</td><td>${esc(x.loss_msg)}</td>
+      <td style="color:${(x.val_ber??x.train_ber??x.ber)<0.1?'var(--ok)':'var(--warn)'}">${esc(x.val_ber??x.train_ber??x.ber)}</td></tr>`).join('');
+  drawCurves(s.history);
+  if (s.previews.cover) {
+    $('tPrev').innerHTML = ['cover','watermarked','attacked'].map(k =>
+      `<figure><img src="data:image/png;base64,${s.previews[k]||''}">
+       <figcaption>${k}</figcaption></figure>`).join('');
+  }
+  if (s.ckpts.length) {
+    // 路径来自文件系统, 不拼进 onclick/HTML: 用索引传参 + textContent 显示
+    window.__ckpts = s.ckpts;
+    const last = s.ckpts.length - 1;
+    $('tCkpt').innerHTML = '<span id="ckptPath"></span>' +
+      `<button onclick="useCkptIdx(${last})">在流水线中使用</button>`;
+    $('ckptPath').textContent = '最新 ckpt: ' + s.ckpts[last];
+  }
+  if (s.error) { $('tStatus').textContent = s.error; $('tStatus').className='status err'; }
+  if (_trainWasRunning && !s.running) refreshRunsCompare();
+  _trainWasRunning = s.running;
+}
+function useCkptIdx(i) {
+  const p = (window.__ckpts || [])[i];
+  if (p) useCkpt(p);
+}
+function useCkpt(p) {
+  refreshRuns();
+  setView('pipe');
+  setTimeout(() => {
+    $('ckpt').value = p;
+    $('pipeStatus').textContent = '已选择训练权重, 点 ▶ 运行流水线';
+    $('pipeStatus').className = 'status ok';
+  }, 200);
+}
+
+/* ================= run 对比 ================= */
+const CMP_COLORS = ['#4da3ff','#ff8a4d','#7ee787','#d2a8ff',
+                    '#ff7b72','#a5d6ff','#79c0ff','#f0883e'];
+let CMP_RUNS = [], _trainWasRunning = false;
+
+async function refreshRunsCompare() {
+  const r = await api('/api/runs_list');
+  CMP_RUNS = r.runs || [];
+  const el = $('cmpRuns');
+  el.innerHTML = '';
+  el.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:2px 14px';
+  CMP_RUNS.forEach(run => {
+    const label = document.createElement('label');
+    label.className = 'chk';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    const hist = run.history || [];
+    if (hist.length) box.addEventListener('change', drawRunCompare);
+    else box.disabled = true;
+    label.appendChild(box);
+    const txt = document.createElement('span');
+    const last = hist.slice(-1)[0] || {};
+    const ber = last.val_ber ?? last.train_ber ?? last.ber ?? '';
+    txt.textContent = `${run.name} · ${run.framework ?? '?'} ${run.size ?? '?'}²/` +
+      `${run.msg_len ?? '?'}bit · ep${hist.length}/${run.epochs ?? '?'}` +
+      (ber !== '' ? ` · ber=${ber}` : '') +
+      (run.error ? ` · ${run.error}` : '') +
+      (run.legacy ? ' · 旧run(无指标落盘)' : run.finished ? '' : ' · 未完成');
+    label.appendChild(txt);
+    el.appendChild(label);
+  });
+  drawRunCompare();
+}
+
+function drawRunCompare() {
+  const sel = [];
+  $('cmpRuns').querySelectorAll('input[type=checkbox]').forEach((b, i) => {
+    const run = CMP_RUNS[i];
+    if (b.checked && run && run.history && run.history.length) sel.push(run);
+  });
+  const svg = $('cmpChart'), leg = $('cmpLegend'), tab = $('cmpTable');
+  if (!sel.length) {
+    svg.innerHTML = '';
+    leg.textContent = '勾选上方 run 后叠加曲线 (loss 细线按全局最大归一 · BER 粗线右轴 0..1)';
+    tab.style.display = 'none';
+    return;
+  }
+  const W = 320, H = 180, P = 12, iw = W - P * 2, ih = H - P * 2;
+  const N = Math.max(...sel.map(s => s.history.length));
+  const xs = i => N === 1 ? W / 2 : P + i / (N - 1) * iw;
+  const yb = v => H - P - Math.min(1, Math.max(0, v)) * ih;
+  const maxLoss = Math.max(1e-6, ...sel.flatMap(s => s.history.map(x => +x.loss || 0)));
+  const parts = [[0, 0.5, 1].map(t => {
+    const y = (H - P - t * ih).toFixed(1);
+    return `<line x1="${P}" y1="${y}" x2="${W-P}" y2="${y}" stroke="var(--line)" stroke-dasharray="2,3"/>`;
+  }).join('')];
+  const legend = [];
+  sel.forEach((s, si) => {
+    const c = CMP_COLORS[si % CMP_COLORS.length];
+    const loss = s.history.map((x, i) =>
+      [xs(i), H - P - Math.min(+x.loss || 0, maxLoss) / maxLoss * ih]);
+    if (loss.length > 1) parts.push(
+      `<path d="M${loss.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join('L')}"
+         fill="none" stroke="${c}" stroke-width="1" opacity="0.55"/>`);
+    const vk = x => (x.val_ber ?? x.train_ber ?? x.ber);
+    const ber = s.history.map((x, i) => [xs(i), yb(+vk(x) || 0)]);
+    if (ber.length > 1) parts.push(
+      `<path d="M${ber.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join('L')}"
+         fill="none" stroke="${c}" stroke-width="1.5"/>`);
+    ber.forEach(p => parts.push(
+      `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="1.6" fill="${c}"/>`));
+    legend.push(`<span style="color:${c}">━ ${esc(s.name)}</span>`);
+  });
+  parts.push(`<text x="${P}" y="${H-1}" font-size="8" fill="var(--dim)">ep1</text>`,
+             `<text x="${P+iw-22}" y="${H-1}" font-size="8" fill="var(--dim)">ep${N}</text>`,
+             `<text x="${P}" y="${P+2}" font-size="8" fill="var(--dim)">loss≤${maxLoss.toFixed(2)} (细) / BER 0..1 (粗)</text>`);
+  svg.innerHTML = parts.join('');
+  leg.innerHTML = legend.join(' &nbsp; ');
+  tab.style.display = '';
+  tab.innerHTML = '<tr><th>run</th><th>recipe</th><th>size</th><th>bit</th><th>ep</th>' +
+    '<th>n</th><th>loss</th><th>final_ber</th><th>状态</th></tr>' +
+    sel.map(s => {
+      const last = s.history.slice(-1)[0] || {};
+      const b = last.val_ber ?? last.train_ber ?? last.ber;
+      const bLabel = last.val_ber !== undefined ? 'val' :
+                     (last.train_ber !== undefined ? 'train' : 'ber');
+      const col = (typeof b === 'number' && b < 0.1) ? 'var(--ok)' : 'var(--warn)';
+      return `<tr><td>${esc(s.name)}</td><td>${esc(s.framework ?? '?')}</td>` +
+        `<td>${esc(s.size ?? '?')}²</td><td>${esc(s.msg_len ?? '?')}</td>` +
+        `<td>${s.history.length}/${esc(s.epochs ?? '?')}</td>` +
+        `<td>${esc(s.n_images ?? '?')}</td><td>${esc(last.loss ?? '-')}</td>` +
+        `<td style="color:${col}">${esc(b ?? '-')} (${bLabel})</td>` +
+        `<td>${s.finished ? '完成' : '未完成'}</td></tr>`;
+    }).join('');
+}
+
+/* ================= LLM ================= */
+function setSide(x) {
+  ['lib','llm','edit'].forEach(t => {
+    $('tab-'+t).className = t===x ? 'on' : '';
+    $('pane-'+t).style.display = t===x ? 'block' : 'none';
+  });
+}
+function setView(v) {
+  view = v;
+  ['pipe','blocks','train'].forEach(t => {
+    $('view-'+t).className = t===v ? 'on' : '';
+    $('ctrl-'+t) && ($('ctrl-'+t).style.display = t===v ? 'flex' : 'none');
+  });
+  $('canvas').style.display = v==='train' ? 'none' : '';
+  $('links').style.display = v==='train' ? 'none' : '';
+  $('benchStrip').style.display = v==='blocks' ? 'flex' : 'none';
+  $('trainPanel').style.display = v==='train' ? 'grid' : 'none';
+  if (v==='pipe') { if (!graph.nodes.length) runDemo(); refreshRuns(); }
+  else if (v==='blocks') {
+    setSide('lib');
+    renderPalette(); renderBenchStrip();
+    if (blocksSpec) drawBlocks({});
+  }
+  else { initTrainUI(); if (trainTimer) clearInterval(trainTimer);
+         trainTimer = setInterval(trainPoll, 2000); trainPoll(); }
+  if (v!=='train' && trainTimer) { clearInterval(trainTimer); trainTimer=null; }
+}
+
+async function genPrompt() {
+  const mode = $('pmode').value;
+  const fw = $('fw').value;
+  let spec = view==='blocks' ? blocksSpec : null;
+  if (!spec && RECIPES && RECIPES[fw]) spec = RECIPES[fw].encoder;
+  if (!spec && fw.startsWith('custom:')) {          // 自定义配方: 取它存的 encoder
+    const rr = await api('/api/recipe_get', {name: fw.slice(7)});
+    if (rr && rr.ok) spec = rr.recipe.encoder;
+  }
+  if (!spec) {     // lsb_toy 是算法玩具无 NetSpec; 或组装台未构建 → 给可读提示, 别发 null 给后端
+    $('prompt').value = '当前没有可描述的网络结构: 请先切到「积木链」构建一张网络, '
+      + '或在框架下拉里选一个内置框架 (lsb_toy 是确定性算法玩具, 没有 NetSpec 结构)。';
+    return;
+  }
+  let metrics = {};
+  try { metrics = JSON.parse($('metrics').value || '{}'); } catch (e) { metrics = {}; }
+  const body = {spec, mode,
+    problem: $('problem').value, traceback: $('tb').value,
+    metrics, goal: $('goal').value};
+  const r = await api('/api/prompt', body);
+  if (r.error) { $('prompt').value = '生成失败: ' + r.error; return; }
+  $('prompt').value = r.prompt;
+}
+function copyPrompt() { navigator.clipboard.writeText($('prompt').value); }
+
+async function applyReply() {
+  const ver = benchVer, specAtRequest = blocksSpec;
+  const r = await api('/api/apply_reply',
+    {spec: blocksSpec, reply: $('reply').value});
+  const s = $('replyStatus');
+  if (!r.ok) { s.textContent = '失败: '+r.error; s.className='status err'; return; }
+  if (ver !== benchVer || blocksSpec !== specAtRequest) {   // 在途时台子被改 → 丢弃
+    s.textContent = '组装台已变更, 本次补丁丢弃, 请重试';
+    s.className = 'status err';
+    return;
+  }
+  benchVer++; benchSide = {};      // 结构变了: 在途构建作废, 缓存重写
+  blocksSpec = r.spec;
+  benchSide['message' in r.spec.input ? 'encoder' : 'decoder'] = r.spec;
+  benchSideVer = benchVer;        // 标记缓存对应的台子版本
+  drawBlocks({});
+  s.textContent = '✓ 补丁已套用'; s.className='status ok';
+  $('prompt').value = r.prompt;
+}
+
+/* ================= 启动 ================= */
+(async function init() {
+  const [rs, ms] = await Promise.all([api('/api/recipes'), api('/api/modules')]);
+  if ((rs && rs.error) || (ms && ms.error)) {
+    // 云端代理负责注入服务端令牌; 走到这里说明后端未就绪或上游服务器离线
+    const sub = document.querySelector('header .sub');
+    if (sub) sub.textContent = '后端未就绪: 训练服务器离线或云端令牌未配置, 请稍后重试';
+    return;
+  }
+  RECIPES = rs.recipes; MODULES = ms.modules;
+  await loadComponents();
+  await refreshCustom();
+  runDemo();
+  setView('blocks');   // 参赛版落地页: 直接展示积木链
+})();
+</script>
+<div class="overlay" id="dlg" style="display:none">
+  <div class="dialog">
+    <h3 id="dlgTitle"></h3>
+    <div id="dlgBody"></div>
+    <div class="row" style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
+      <button class="primary" id="dlgOk">确定</button>
+      <button onclick="closeDlg()">关闭</button>
+      <span id="dlgStatus" class="status"></span>
+    </div>
+  </div>
+</div>
+</body>
+</html>

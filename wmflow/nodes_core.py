@@ -36,10 +36,12 @@ def _jpg(img: np.ndarray, rng: np.random.Generator, q=(40, 95)):
     qq = int(rng.integers(*q))
     ok, buf = cv2.imencode(".jpg", (img * 255).astype(np.uint8),
                            [cv2.IMWRITE_JPEG_QUALITY, qq])
+    # 注意: 入参是 RGB 浮点, 我们把它当成 cv2 的"通道 0/1/2"直接编解码 ——
+    # cv2 不认颜色语义, 解码出来的通道顺序与输入一致, **不能再翻一次**:
+    # 之前 out[:, :, ::-1] 会把 R/B 对调 (JPEG 攻击后整图偏色, 而 BER 类
+    # 指标看不出)。回归断言见 tests/test_smoke.py 的通道保持检查。
     out = cv2.imdecode(buf, cv2.IMREAD_COLOR).astype(np.float32) / 255.0
-    # 通道翻转是负 stride 视图: 直接喂 torch.from_numpy 会报
-    # "At least one stride ... is negative", 所以这里就落成连续数组。
-    return np.ascontiguousarray(out[:, :, ::-1]), {"jpeg_q": qq}
+    return np.ascontiguousarray(out), {"jpeg_q": qq}
 
 
 def _blur(img, rng, k=(3, 9)):
@@ -65,12 +67,147 @@ def _combo_builtin(img, rng):
     return np.clip(img, 0, 1), params
 
 
+def _jpeg_fixed(q):
+    def fn(img, rng):
+        import cv2
+        ok, buf = cv2.imencode(".jpg", (np.clip(img, 0, 1) * 255).astype(np.uint8),
+                               [cv2.IMWRITE_JPEG_QUALITY, int(q)])
+        out = cv2.imdecode(buf, cv2.IMREAD_COLOR).astype(np.float32) / 255.0
+        return np.ascontiguousarray(out), {"jpeg_q": int(q)}
+    return fn
+
+
+def _crop(img, rng, frac=(0.8, 0.95)):
+    """随机裁剪后双线性放大回原尺寸 (Cropping + rescaling)。"""
+    import cv2
+    h, w = img.shape[:2]
+    f = float(rng.uniform(*frac))
+    ch, cw = max(8, int(h * f)), max(8, int(w * f))
+    top = int(rng.integers(0, h - ch + 1))
+    left = int(rng.integers(0, w - cw + 1))
+    crop = img[top:top + ch, left:left + cw]
+    out = cv2.resize(crop, (w, h), interpolation=cv2.INTER_LINEAR)
+    return np.clip(out, 0, 1), {"crop": [top, left, ch, cw]}
+
+
+def _resize(img, rng, scale=(0.5, 0.85)):
+    """缩小再放大 (重采样损耗)。"""
+    import cv2
+    h, w = img.shape[:2]
+    s = float(rng.uniform(*scale))
+    small = cv2.resize(img, (max(8, int(w * s)), max(8, int(h * s))),
+                       interpolation=cv2.INTER_AREA)
+    out = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+    return np.clip(out, 0, 1), {"resize_scale": round(s, 3)}
+
+
+def _rotate(img, rng, deg=(-6, 6)):
+    """小幅旋转 (带反射边界), 模拟手持拍摄的轻微倾斜。"""
+    import cv2
+    h, w = img.shape[:2]
+    a = float(rng.uniform(*deg))
+    m = cv2.getRotationMatrix2D((w / 2, h / 2), a, 1.0)
+    out = cv2.warpAffine(img, m, (w, h), flags=cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_REFLECT)
+    return np.clip(out, 0, 1), {"rotate_deg": round(a, 2)}
+
+
+def _brightness(img, rng, gain=(0.85, 1.15)):
+    """亮度/对比度扰动。"""
+    g = float(rng.uniform(*gain))
+    b = float(rng.uniform(-0.08, 0.08))
+    return np.clip(img * g + b, 0, 1), {"gain": round(g, 3), "bias": round(b, 3)}
+
+
+def _gamma(img, rng, rng_ms=(0.8, 1.25)):
+    g = float(rng.uniform(*rng_ms))
+    return np.clip(np.power(np.clip(img, 0, 1), g), 0, 1), {"gamma": round(g, 3)}
+
+
+def _median(img, rng):
+    import cv2
+    k = int(rng.choice([3, 5]))
+    out = cv2.medianBlur((np.clip(img, 0, 1) * 255).astype(np.uint8), k)
+    return out.astype(np.float32) / 255.0, {"median_k": k}
+
+
+def _moire(img, rng, amp=(0.006, 0.03)):
+    """摩尔纹: 叠加斜向正弦栅格 (屏摄的主要伪影之一)。"""
+    h, w = img.shape[:2]
+    a = float(rng.uniform(*amp))
+    freq = float(rng.uniform(0.25, 0.9))
+    th = float(rng.uniform(0, np.pi))
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    pat = (a * np.sin(2 * np.pi * freq * (np.cos(th) * xx + np.sin(th) * yy))
+           ).astype(np.float32)
+    out = np.clip(np.asarray(img, np.float32) + pat[..., None], 0, 1)
+    return out.astype(np.float32), {"moire_amp": round(a, 4),
+                                    "moire_freq": round(freq, 3)}
+
+
+def _screen_shoot(img, rng):
+    """屏摄近似: 透视微扰 → 摩尔纹 → 模糊 → 色偏 → JPEG。
+
+    真实屏摄还有镜头畸变/白平衡/滚动快门, 这里取对水印影响最大的几项,
+    用于评测与训练 (可微版本见 train.py 的 atk_screen_shoot)。
+    """
+    import cv2
+    h, w = img.shape[:2]
+    d = float(rng.uniform(0.01, 0.035))
+    src = np.float32([[0, 0], [w, 0], [w, h], [0, h]])
+    dst = np.float32([[w * d * rng.uniform(0, 1), h * d * rng.uniform(0, 1)],
+                      [w * (1 - d * rng.uniform(0, 1)), h * d * rng.uniform(0, 1)],
+                      [w * (1 - d * rng.uniform(0, 1)), h * (1 - d * rng.uniform(0, 1))],
+                      [w * d * rng.uniform(0, 1), h * (1 - d * rng.uniform(0, 1))]])
+    m = cv2.getPerspectiveTransform(src, dst)
+    out = cv2.warpPerspective(img, m, (w, h), flags=cv2.INTER_LINEAR,
+                             borderMode=cv2.BORDER_REFLECT)
+    out, p1 = _moire(out, rng)
+    out, p2 = _blur(out, rng, k=(3, 7))
+    out, p3 = _gamma(out, rng, rng_ms=(0.9, 1.15))
+    out, p4 = _jpeg_fixed(int(rng.integers(55, 90)))(out, rng)
+    p = {"screen_shoot": True}
+    p.update(p1); p.update(p2); p.update(p3); p.update(p4)
+    return np.clip(out, 0, 1), p
+
+
 BUILTIN_LAYERS = {
     "none": lambda img, rng: (img, {}),
     "jpeg": _jpg,
+    "jpeg95": _jpeg_fixed(95),
+    "jpeg75": _jpeg_fixed(75),
+    "jpeg50": _jpeg_fixed(50),
     "blur": _blur,
     "noise": _noise,
+    "crop": _crop,
+    "resize": _resize,
+    "rotate": _rotate,
+    "brightness": _brightness,
+    "gamma": _gamma,
+    "median": _median,
+    "moire": _moire,
+    "screen_shoot": _screen_shoot,
     "combo_builtin": _combo_builtin,
+}
+
+# 给 WebUI/评测用的中文说明 (无说明的按名字显示)
+LAYER_DOC = {
+    "none": "不攻击 (干净往返, 上界)",
+    "jpeg": "JPEG 随机质量 40-95",
+    "jpeg95": "JPEG q95 (轻微)",
+    "jpeg75": "JPEG q75 (中等)",
+    "jpeg50": "JPEG q50 (强)",
+    "blur": "高斯模糊 (k=3..9)",
+    "noise": "高斯噪声 sigma 0.005-0.03",
+    "crop": "随机裁剪 80-95% 再放大回原尺寸",
+    "resize": "缩小 50-85% 再放大 (重采样损耗)",
+    "rotate": "小幅旋转 ±6° (反射边界)",
+    "brightness": "亮度/对比度 ±15%",
+    "gamma": "伽马 0.8-1.25",
+    "median": "中值滤波 3/5",
+    "moire": "摩尔纹 (斜向正弦栅格)",
+    "screen_shoot": "屏摄近似: 透视+摩尔纹+模糊+伽马+JPEG",
+    "combo_builtin": "模糊/JPEG/噪声随机串联",
 }
 
 
@@ -217,8 +354,8 @@ class TranscodeChain(Node):
             nonlocal img
             ok, buf = cv2.imencode(".jpg", (np.clip(img, 0, 1) * 255).astype(np.uint8),
                                    [cv2.IMWRITE_JPEG_QUALITY, q])
+            # 同 _jpg: 浮点数组直接当 cv2 三通道用, 解码后不要再翻通道
             img = cv2.imdecode(buf, cv2.IMREAD_COLOR).astype(np.float32) / 255.0
-            img = img[:, :, ::-1]
             params["jpeg_q"] = q
 
         if preset == "none":

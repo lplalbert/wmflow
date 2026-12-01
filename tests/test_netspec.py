@@ -18,11 +18,84 @@ from wmflow import llm
 def test_module_catalog():
     assert len(MODULES) >= 12, f"积木数 {len(MODULES)}"
     for name in ("conv_block", "res_block", "msg_map", "bit_head",
-                 "residual_add", "adapter1x1"):
+                 "residual_add", "adapter1x1", "trans_block"):
         assert name in MODULES
         d = MODULES[name].describe()
         assert "层组成" in d  # 显示模块内部层构成, 不外露单层
     print(f"[ok] 积木目录: {len(MODULES)} 个模块")
+
+
+def test_trans_block_forward():
+    """trans_block (transformer): 通道/空间不变, 多头数自动向下降整除。"""
+    import torch
+    spec = NetSpec({
+        "name": "trans_test",
+        "input": {"image": [3, 16, 16]},
+        "modules": [
+            {"id": "c", "type": "conv_block", "params": {"out_ch": 12}},
+            {"id": "t", "type": "trans_block", "params": {"heads": 8}},  # 8∤12 → 降到 4→3→2?
+        ],
+        "output": "t"})
+    fn = spec.build().as_module()
+    with torch.no_grad():
+        y = fn({"image": torch.rand(1, 3, 16, 16)})
+    assert y.shape == (1, 12, 16, 16), f"trans 应保通道/空间, got {tuple(y.shape)}"
+    print("[ok] trans_block 前向: 形状不变, 多头自动整除")
+
+
+def test_insert_remove_rewire():
+    """结构编辑: insert_after / remove / rewire 均能 build 且前向通过。"""
+    import torch
+    base = {
+        "name": "struct", "input": {"image": [3, 32, 32]},
+        "modules": [
+            {"id": "a", "type": "conv_block", "params": {"out_ch": 16}},
+            {"id": "b", "type": "res_block"},
+        ], "output": "b"}
+    # 1) 在 b 后插入 (接管输出)
+    s1 = NetSpec(base).apply_patch(
+        [{"op": "insert_after", "id": "b", "type": "se_block"}])
+    assert s1.output != "b" and s1._by_id[s1.output]["type"] == "se_block"
+    with torch.no_grad():
+        y1 = s1.build().as_module()({"image": torch.rand(1, 3, 32, 32)})
+    assert y1.shape == (1, 16, 32, 32)
+
+    # 2) 删除插入的 se_block → 输出回落到 b
+    s2 = s1.apply_patch([{"op": "remove", "id": s1.output}])
+    assert s2.output == "b"
+    with torch.no_grad():
+        y2 = s2.build().as_module()({"image": torch.rand(1, 3, 32, 32)})
+    assert y2.shape == (1, 16, 32, 32)
+
+    # 3) 换类型 + 改接线 (rewire)
+    s3 = NetSpec(base).apply_patch(
+        [{"op": "rewire", "id": "b", "from": ["a"]}])
+    assert s3._by_id["b"]["from"] == ["a"]
+    with torch.no_grad():
+        y3 = s3.build().as_module()({"image": torch.rand(1, 3, 32, 32)})
+    assert y3.shape == (1, 16, 32, 32)
+    print("[ok] insert_after / remove / rewire 结构编辑闭环")
+
+
+def test_hidden_decoder_insert_transformer():
+    """用户场景: hidden 解码器里插一层 transformer (bit_head 前), 前向通过。"""
+    import torch
+    _, dec, _ = RECIPES["hidden"]()
+    ids = [m["id"] for m in dec.modules]
+    assert "r4" in ids and "out" in ids and dec._by_id["out"]["type"] == "bit_head"
+    # 在最后一个 res 块 (r4) 之后、bit_head 之前插 transformer
+    new = dec.apply_patch(
+        [{"op": "insert_after", "id": "r4", "type": "trans_block",
+          "params": {"heads": 4}}])
+    nids = [m["id"] for m in new.modules]
+    ti = nids.index("out")  # transformer 应落在 r4 与 out 之间
+    assert new.modules[ti - 1]["type"] == "trans_block", \
+        f"transformer 应在 bit_head 前, got {[m['type'] for m in new.modules]}"
+    with torch.no_grad():
+        logit = new.build().as_module()(
+            {"image": torch.rand(1, 3, 128, 128)})
+    assert logit.shape == (1, 30), f"decoder 应仍出 30 位, got {tuple(logit.shape)}"
+    print("[ok] hidden 解码器插入 transformer → 前向通过, 输出 (1,30)")
 
 
 def test_recipes_build_and_forward():
@@ -150,4 +223,7 @@ if __name__ == "__main__":
     test_swap_module()
     test_llm_prompt_and_patch_loop()
     test_debug_prompt()
+    test_trans_block_forward()
+    test_insert_remove_rewire()
+    test_hidden_decoder_insert_transformer()
     print("\nALL NETSPEC TESTS PASSED")

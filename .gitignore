@@ -5,6 +5,8 @@ demo/
 runs/
 # 自定义配方 = 运行时资产 (服务器上攒的), 不随仓走; 要分享用「导出 JSON」
 custom_recipes/
+# 自定义积木 (网页/agent 新增的模块源码) = 运行时资产
+custom_modules/
 # Codex 协作草稿 (评审/计划原始回复), 归论文调研仓存档
 handoff/
 .vscode/
@@ -16,3 +18,6 @@ handoff/
 build/
 dist/
 .pytest_cache/
+
+# 站点发布平台自动生成的部署元数据 (非源码)
+.wmflow.qoder.site

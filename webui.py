@@ -25,9 +25,14 @@ from urllib.parse import parse_qs, urlparse
 
 from wmflow.modules import MODULES
 from wmflow.netspec import NetSpec, NetSpecError
-from wmflow.recipes import RECIPES, describe_framework
+from wmflow.recipes import RECIPES, describe_framework, list_recipes
 from wmflow import custom_recipes as crec
+from wmflow import custom_modules as cmod
+from wmflow import classic
+from wmflow import evaluate as ev
 from wmflow import llm
+from wmflow.imgutil import png_b64 as _png_b64
+from wmflow.model_zoo import resolve as resolve_model
 
 ROOT = Path(__file__).parent
 
@@ -85,16 +90,29 @@ def op_modules(_d):
 
 
 def op_recipes(_d):
+    """框架/配方总表: 全部内置 NetSpec 配方 + 元信息 + 传统算法清单。
+
+    不再在这里渲染 prompt (10 个配方全渲染要好几秒), prompt 按需走 /api/prompt。
+    """
     out = {}
     for name, fn in RECIPES.items():
         enc, dec, meta = fn()
-        out[name] = {
-            "meta": meta,
-            "encoder": enc.spec, "decoder": dec.spec,
-            "encoder_prompt": enc.render_prompt(),
-            "decoder_prompt": dec.render_prompt(),
-        }
-    return {"recipes": out}
+        out[name] = {"meta": meta, "encoder": enc.spec, "decoder": dec.spec}
+    return {"recipes": out, "frameworks": list_recipes(),
+            "classic": classic.meta_list()}
+
+
+def op_layers(_d):
+    """攻击层清单 (评测/流水线下拉共用) + 几个常用套件预设。"""
+    from wmflow.nodes_core import LAYER_DOC, all_layer_names
+    layers = [{"name": n, "doc": LAYER_DOC.get(n, n)} for n in all_layer_names()]
+    presets = {
+        "基础": ["none", "jpeg95", "jpeg75", "blur", "noise"],
+        "强鲁棒": ["none", "jpeg50", "crop", "resize", "rotate", "noise"],
+        "屏摄": ["none", "screen_shoot", "moire", "brightness", "gamma", "jpeg75"],
+        "全量": [l["name"] for l in layers],
+    }
+    return {"layers": layers, "presets": presets}
 
 
 def op_build(d):
@@ -189,21 +207,6 @@ def op_forward(d):
 
 
 # ---------------------------------------------------------------- demo 图像工具
-def _png_b64(arr):
-    """float [0,1] HWC(1|3 通道) 或灰度 HW → PNG base64。"""
-    import base64
-    import cv2
-    import numpy as np
-    a = np.asarray(arr)
-    if a.ndim == 2:
-        a = np.stack([a] * 3, axis=-1)
-    if a.shape[-1] == 1:
-        a = np.repeat(a, 3, axis=-1)
-    u8 = (np.clip(a, 0, 1) * 255).astype(np.uint8)
-    ok, buf = cv2.imencode(".png", u8[:, :, ::-1])
-    return base64.b64encode(buf.tobytes()).decode("ascii")
-
-
 def _thumb(t):
     """torch 张量 (B,C,H,W) 或 (B,L) → 缩略图 base64 / 比特列表。"""
     import numpy as np
@@ -247,134 +250,28 @@ def _demo_cover(size, upload_b64=None):
 
 
 def _resolve_demo_model(d):
-    """解析演示用模型: ckpt 结构快照 > 显式混搭 spec > 自定义配方 > 内置配方。
+    """解析演示用模型 (委托 wmflow.model_zoo, 与评测/CLI 同一套优先级)。
 
     返回 dict: encode/decode/msg_len/size/status/note。
     - ckpt 里存着训练时的 spec_enc/spec_dec (结构快照), 只要没给显式混搭 spec 就用它,
       因此配方被删除/改写后旧 ckpt 仍按原结构回放。
-    - status: 'trained' (已载入 ckpt 权重) / 'untrained' (随机初始化, 仅演示结构)。
+    - status: 'trained' (已载入 ckpt 权重) / 'untrained' (随机初始化) /
+      'algorithmic' (传统算法, 无权重)。
     """
-    import numpy as np
-    explicit_mix = bool(d.get("enc_spec"))
-    fw = str(d.get("framework") or "hidden")
-    recipe_name = d.get("custom_recipe")
-    if not recipe_name and fw.startswith("custom:"):
-        recipe_name = fw.split(":", 1)[1]
-
-    ck = None
-    note = None
-    ckpt_path = d.get("ckpt_path")
-    if ckpt_path:
-        import os
-        import torch
-        real = os.path.realpath(ckpt_path)
-        from wmflow.train import RUNS_DIR
-        runs_root = os.path.realpath(RUNS_DIR)
-        # 前缀校验必须带分隔符, 否则 /path/runs_evil 会被误判成在 /path/runs 下
-        if not (real == runs_root or real.startswith(runs_root + os.sep)):
-            raise ValueError("ckpt 须在 runs/ 目录下")
-        try:
-            # ckpt 只含基本类型+张量: weights_only=True 防恶意 pickle 注入
-            ck = torch.load(real, map_location="cpu", weights_only=True)
-        except Exception as e:
-            raise ValueError(f"ckpt 读取失败: {e}")
-
-    if ck is not None and not explicit_mix:
-        # 结构快照优先: 配方文件在不在都不影响回放
-        enc, dec = NetSpec(ck["spec_enc"]), NetSpec(ck["spec_dec"])
-        size = int(ck.get("size") or enc.inputs["image"][1])
-        src = ck.get("recipe") or ck.get("framework") or "ckpt"
-        if recipe_name:
-            try:
-                cur_e, cur_d, _m = crec.pair(recipe_name)
-                same = (cur_e.spec.get("modules") == ck["spec_enc"].get("modules")
-                        and cur_d.spec.get("modules") == ck["spec_dec"].get("modules"))
-                if not same:
-                    note = (f"配方 {recipe_name} 的结构已被改动, "
-                            f"实际按 ckpt 训练时的结构快照渲染")
-            except Exception:
-                note = f"配方 {recipe_name} 已不存在, 按 ckpt 的结构快照渲染"
-        elif fw not in ("custom", "lsb_toy", src):
-            note = (f"已按 ckpt 结构快照 ({src} {size}²/"
-                    f"{ck.get('msg_len')}bit) 渲染, 忽略所选框架 {fw}")
-    else:
-        size = int(d.get("size", 128))
-        if explicit_mix:
-            enc, dec = NetSpec(d["enc_spec"]), NetSpec(d["dec_spec"])
-            size = int(d["enc_spec"]["input"]["image"][1])
-            # dec 的 bit_head 消息长对齐 enc (跨框架混搭 30bit <-> 256bit)
-            want = enc.inputs["message"][0]
-            heads = [{"id": m["id"], "params": {"msg_len": want}}
-                     for m in dec.modules if m["type"] == "bit_head"]
-            if heads and dec.modules[-1].get("params", {}).get("msg_len") != want:
-                dec = dec.apply_patch(heads)
-        elif recipe_name:
-            enc, dec, _meta = crec.pair(recipe_name)
-        else:
-            if fw not in RECIPES:
-                raise ValueError(f"未知框架 '{fw}' (内置: {sorted(RECIPES)}, "
-                                 f"或自定义配方用 custom:<名>)")
-            enc, dec, _meta = RECIPES[fw]()
-
-    eb, db = enc.build(), dec.build()
-    msg_len = int(enc.inputs["message"][0])
-    enc_mod, dec_mod = eb.as_module(), db.as_module()   # 只建一次, 权重就落这个实例
-    enc_mod.eval()
-    dec_mod.eval()
-    status = "untrained"
-    if ck is not None:
-        try:
-            enc_mod.load_state_dict(ck["enc"])
-            dec_mod.load_state_dict(ck["dec"])
-        except Exception as e:
-            raise ValueError(f"ckpt 与当前结构不匹配 (权重无法载入): {e}")
-        status = "trained"
-
-    def encode(cover, bits, s):
-        import torch
-        x = torch.from_numpy(np.ascontiguousarray(
-            cover.transpose(2, 0, 1)))[None].float()
-        m = torch.from_numpy(np.asarray(bits, dtype=np.float32))[None]
-        with torch.no_grad():
-            y = enc_mod({"image": x, "message": m})[0]
-        out = y.permute(1, 2, 0).cpu().numpy()
-        return (1 - s) * cover + s * np.clip(out, 0, 1)
-
-    def decode(img):
-        import torch
-        x = torch.from_numpy(np.ascontiguousarray(
-            img.transpose(2, 0, 1)))[None].float()
-        with torch.no_grad():
-            logit = dec_mod({"image": x})[0]
-        # bit_head 出的是 logits (Linear 无激活), BCEWithLogits 的判决边界是 0
-        return (logit > 0).cpu().numpy().astype(np.uint8)
-
-    return {"encode": encode, "decode": decode, "msg_len": msg_len,
-            "size": size, "status": status, "note": note}
+    return resolve_model(d)
 
 
 def op_run_demo(d):
     """全流程真跑: 载体→嵌入→攻击→提取, 逐节点输出可视化 + 指标。"""
     import numpy as np
     d = dict(d)
-    fw = str(d.get("framework") or "hidden")
-    explicit_mix = bool(d.get("enc_spec"))
-    if fw == "lsb_toy" and not explicit_mix and not d.get("ckpt_path"):
-        from wmflow.nodes_models import make_lsb_toy
-        size = int(d.get("size", 128))
-        msg_len = int(d.get("msg_len", 64))
-        toy = make_lsb_toy(msg_len)
-        encode, decode = toy.encode_fn, toy.decode_fn
-        status = "algorithmic"
-        note = "LSB 玩具嵌入 (确定性算法, 非训练权重)"
-    else:
-        try:
-            m = _resolve_demo_model(d)
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-        encode, decode = m["encode"], m["decode"]
-        msg_len, size, status, note = (m["msg_len"], m["size"],
-                                       m["status"], m["note"])
+    try:
+        m = _resolve_demo_model(d)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    encode, decode = m["encode"], m["decode"]
+    msg_len, size, status, note = (m["msg_len"], m["size"],
+                                   m["status"], m["note"])
 
     strength = float(d.get("strength", 1.0))
     seed = int(d.get("seed", 0))
@@ -472,21 +369,48 @@ def op_fs(d):
     return info
 
 
+def _under_roots(path: str):
+    """路径是否落在 FS_ROOTS 白名单内 → (realpath, 错误信息)。"""
+    real = os.path.realpath(path)
+    roots = [os.path.realpath(r) for r in FS_ROOTS]
+    if not any(real == r or real.startswith(r + os.sep) for r in roots):
+        return real, f"路径须在 {FS_ROOTS} 之下"
+    if not os.path.isdir(real):
+        return real, f"目录不存在: {real}"
+    return real, None
+
+
 def op_train_start(d):
     """启动训练。数据集路径必须落在 FS_ROOTS 白名单内 (与目录浏览同一约束,
-    否则可绕过白名单让服务器读任意目录); 顺带校验 val_ratio 合法性。"""
+    否则可绕过白名单让服务器读任意目录); 顺带校验 val_ratio 合法性。
+
+    两类结构来源:
+      - framework 内置/自定义配方 (custom:<名>) —— 老路径
+      - enc_spec + dec_spec (组装台当前结构) —— 直接开训, 不必先存配方
+    """
     from wmflow.train import start_training, ATTACKS
-    import os
     cfg = dict(d)
     dp = str(cfg.get("dataset_path", "") or "")
     if not dp:
         return {"ok": False, "error": "缺数据集路径 dataset_path"}
-    real = os.path.realpath(dp)
-    roots = [os.path.realpath(r) for r in FS_ROOTS]
-    if not any(real == r or real.startswith(r + os.sep) for r in roots):
-        return {"ok": False, "error": f"数据集路径须在 {FS_ROOTS} 之下"}
-    if not os.path.isdir(real):
-        return {"ok": False, "error": f"数据集目录不存在: {real}"}
+    real, err = _under_roots(dp)
+    if err:
+        return {"ok": False, "error": err}
+
+    bench = bool(cfg.get("enc_spec") and cfg.get("dec_spec"))
+    if bench:
+        try:
+            enc = NetSpec(cfg["enc_spec"])
+            NetSpec(cfg["dec_spec"])
+            enc.build()
+            if "message" not in enc.inputs:
+                return {"ok": False, "error": "encoder 侧缺 message 输入 (不是编码器)"}
+        except Exception as e:
+            return {"ok": False, "error": f"组装台结构非法: {e}"}
+        cfg["framework"] = cfg.get("framework") or "bench"
+    elif not cfg.get("framework"):
+        return {"ok": False, "error": "缺参数 framework (或传组装台结构 enc_spec/dec_spec)"}
+
     try:
         vr = float(cfg.get("val_ratio", 0.1))
     except (TypeError, ValueError):
@@ -498,6 +422,44 @@ def op_train_start(d):
     att = [a for a in cfg.get("attacks", []) if a in ATTACKS]
     cfg["attacks"] = att or ["combo"]
     return {"ok": True, "result": start_training(cfg)}
+
+
+# ---------------------------------------------------------------- 批量评测
+def op_eval_start(d):
+    """启动批量评测 (后台线程, 结果轮询 /api/eval_status)。"""
+    cfg = dict(d)
+    dp = str(cfg.get("dataset_path", "") or "").strip()
+    if dp:
+        real, err = _under_roots(dp)
+        if err:
+            return {"ok": False, "error": err}
+        cfg["dataset_path"] = real
+    else:
+        cfg["dataset_path"] = ""
+    try:
+        if cfg.get("enc_spec") and cfg.get("dec_spec"):
+            cfg["framework"] = cfg.get("framework") or "bench"
+        return {"ok": True, "result": ev.start_eval(cfg)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def op_eval_status(_d):
+    return {"ok": True, "state": ev.STATE.snapshot()}
+
+
+def op_eval_stop(_d):
+    return {"ok": True, "msg": ev.stop_eval()}
+
+
+def op_eval_csv(_d):
+    """把最近一次评测结果导成 CSV 文本。"""
+    res = ev.STATE.result or {}
+    if not res.get("rows"):
+        return {"ok": False, "error": "还没有评测结果"}
+    name = str(res.get("model", {}).get("framework") or "model").replace(":", "-")
+    return {"ok": True, "filename": f"eval_{name}_{time.strftime('%m%d_%H%M%S')}.csv",
+            "csv": ev.result_csv(res)}
 
 
 def op_train_status(_d):
@@ -736,16 +698,117 @@ def op_recipe_import(d):
     return {"ok": True, "recipe": summary}
 
 
+# ---------------------------------------------------------------- 自定义积木
+def op_module_list(_d):
+    """列出全部自定义积木 (含源码, 供前端查看/编辑)。"""
+    return {"ok": True, "modules": cmod.list_all(),
+            "dir": str(cmod.CUSTOM_DIR),
+            "builtin": sorted(MODULES.keys())}
+
+
+def op_module_add(d):
+    """新增/覆盖自定义积木 (编译+冒烟通过才落盘并注册)。"""
+    try:
+        summary = cmod.add(d.get("name") or "", layers=d.get("layers", ""),
+                           category=d.get("category", "custom"),
+                           params=d.get("params"), smoke_in=d.get("smoke_in"),
+                           n_inputs=int(d.get("n_inputs", 1)),
+                           source=d.get("source") or "",
+                           note=d.get("note", ""),
+                           overwrite=bool(d.get("overwrite")))
+    except FileExistsError as e:
+        return {"ok": False, "exists": True, "error": str(e)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "module": summary,
+            "builtin": sorted(MODULES.keys())}
+
+
+def op_module_delete(d):
+    try:
+        cmod.delete(d["name"])
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "name": d["name"]}
+
+
+# ---------------------------------------------------------------- agent
+def op_agent(d):
+    """自然语言 → LLM → 结构化动作 (改网络 / 新增积木) → 执行并回显。"""
+    instruction = (d.get("instruction") or "").strip()
+    if not instruction:
+        return {"ok": False, "error": "指令不能为空"}
+
+    spec = None
+    if d.get("spec"):
+        try:
+            spec = NetSpec(d["spec"])
+        except Exception as e:
+            return {"ok": False, "error": f"spec 解析失败: {e}"}
+
+    prompt = llm.agent_prompt(instruction, spec, d.get("extra_context", ""))
+    try:
+        raw = llm.call_llm(prompt, system="你是 wmflow 水印网络的架构助手, 只输出 JSON。")
+    except Exception as e:
+        return {"ok": False, "error": f"LLM 调用失败: {e}",
+                "prompt": prompt,
+                "hint": "在服务器设 WMFLOW_LLM_BASE_URL / WMFLOW_LLM_API_KEY / "
+                        "WMFLOW_LLM_MODEL 环境变量后重启 webui"}
+
+    try:
+        parsed = llm.parse_agent_response(raw)
+    except Exception as e:
+        return {"ok": False, "error": f"回复解析失败: {e}", "raw": raw}
+
+    summary = parsed["summary"]
+    added, errors = [], []
+    new_spec = spec.spec if spec is not None else None
+    for act in parsed["actions"]:
+        if not isinstance(act, dict):
+            errors.append(f"动作应为对象, 实得 {act!r}")
+            continue
+        kind = act.get("kind")
+        try:
+            if kind == "module_add":
+                mod = act.get("module") or {}
+                r = cmod.add(mod.get("name") or "", layers=mod.get("layers", ""),
+                             category=mod.get("category", "custom"),
+                             params=mod.get("params"),
+                             smoke_in=mod.get("smoke_in"),
+                             n_inputs=int(mod.get("n_inputs", 1)),
+                             source=mod.get("source") or "",
+                             note=mod.get("note", ""),
+                             overwrite=bool(mod.get("overwrite")))
+                added.append(r["name"])
+            elif kind == "patch":
+                if new_spec is None:
+                    raise ValueError("patch 动作需要当前网络 (spec)")
+                new_spec = NetSpec(new_spec).apply_patch(act.get("patch") or []).spec
+            else:
+                errors.append(f"未知动作 kind='{kind}' (patch/module_add)")
+        except Exception as e:
+            errors.append(f"[{kind}] {e}")
+
+    return {"ok": not errors, "summary": summary,
+            "new_spec": new_spec, "added_modules": added, "errors": errors,
+            "raw": raw}
+
+
 OPS = {
     "modules": op_modules, "recipes": op_recipes, "build": op_build,
     "swap": op_swap, "prompt": op_prompt, "apply_reply": op_apply_reply,
     "forward": op_forward, "run_demo": op_run_demo, "trace": op_trace,
+    "layers": op_layers,
     "fs": op_fs, "train_start": op_train_start, "train_status": op_train_status,
     "train_stop": op_train_stop, "runs": op_runs, "runs_list": op_runs_list,
+    "eval_start": op_eval_start, "eval_status": op_eval_status,
+    "eval_stop": op_eval_stop, "eval_csv": op_eval_csv,
     "components": op_components, "assemble": op_assemble,
     "recipe_save": op_recipe_save, "recipe_list": op_recipe_list,
     "recipe_get": op_recipe_get, "recipe_delete": op_recipe_delete,
     "recipe_export": op_recipe_export, "recipe_import": op_recipe_import,
+    "module_list": op_module_list, "module_add": op_module_add,
+    "module_delete": op_module_delete, "agent": op_agent,
 }
 
 
@@ -835,6 +898,15 @@ def main():
     args = ap.parse_args()
     global TOKEN
     TOKEN = args.token or os.environ.get("WMFLOW_WEBUI_TOKEN") or ""
+    # 启动时把已落盘的自定义积木注册进 MODULES (失败只告警不阻断启动)
+    try:
+        ok_names, errs = cmod.load_all()
+        if ok_names:
+            print(f"wmflow 自定义积木已加载: {', '.join(ok_names)}")
+        for e in errs:
+            print(f"[warn] 自定义积木加载失败 {e['name']}: {e['error']}")
+    except Exception as e:
+        print(f"[warn] 自定义积木加载异常: {e}")
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     tip = " (已启用 token 鉴权)" if TOKEN else " (未鉴权, 勿映射公网)"
     print(f"wmflow webui: http://{args.host}:{args.port}{tip}  "

@@ -161,6 +161,76 @@ def _se_block(in_shapes, ch=None, reduction=16):
 
 
 @register_module(
+    "trans_block", "Patch→MHSA→残差→FFN→残差 [transformer]", "attention",
+    {"ch": {"type": int, "default": None, "auto": True},
+     "heads": {"type": int, "default": 4,
+               "help": "注意力头数 (不可整除时自动降到最近可整除数)"},
+     "dim_ff": {"type": int, "default": None, "auto": True,
+                "help": "FFN 隐层宽, 缺省=2×ch"},
+     "dropout": {"type": float, "default": 0.1}})
+def _trans_block(in_shapes, ch=None, heads=4, dim_ff=None, dropout=0.1):
+    import torch.nn as nn
+    c, h, w = in_shapes[0]
+    ch = ch or c
+    dim_ff = dim_ff or (2 * ch)
+    # 多头数必须整除通道数, 否则向下降
+    while heads > 1 and ch % heads != 0:
+        heads -= 1
+
+    class Trans(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.norm1 = nn.LayerNorm(ch)
+            self.attn = nn.MultiheadAttention(
+                ch, heads, dropout=dropout, batch_first=True)
+            self.norm2 = nn.LayerNorm(ch)
+            self.ff = nn.Sequential(
+                nn.Linear(ch, dim_ff), nn.GELU(),
+                nn.Dropout(dropout), nn.Linear(dim_ff, ch))
+            self.drop = nn.Dropout(dropout)
+
+        def _attn(self, q, k, v):
+            """优先走 scaled_dot_product_attention (显存 O(N) 的融合kernel)。
+
+            直接用 nn.MultiheadAttention 时, 64x64 特征图 = 4096 token, 注意力
+            矩阵是 4096² ≈ 16M/头/样本, bs=16 时仅这一项就要 4GB+, 验证阶段
+            整批前向必 OOM (踩过)。SDPA 在 torch>=2.0 会选 memory-efficient
+            后端, 不显式落地 N×N 矩阵。
+            参数仍存在 self.attn 里 (in_proj_weight/out_proj.*), 所以 state_dict
+            键名不变, 老 ckpt 照样能 load。
+            """
+            import torch
+            import torch.nn.functional as F
+            if not hasattr(F, "scaled_dot_product_attention"):
+                return self.attn(q, k, v)[0]        # 老 torch 退化路径
+            b, n, c = q.shape
+            h = self.attn.num_heads
+            w, bias = self.attn.in_proj_weight, self.attn.in_proj_bias
+            wq, wk, wv = w.chunk(3, dim=0)
+            bq, bk, bv = (bias.chunk(3, dim=0) if bias is not None
+                          else (None, None, None))
+            qq = F.linear(q, wq, bq).view(b, n, h, c // h).transpose(1, 2)
+            kk = F.linear(k, wk, bk).view(b, n, h, c // h).transpose(1, 2)
+            vv = F.linear(v, wv, bv).view(b, n, h, c // h).transpose(1, 2)
+            # dropout 只在训练态生效, 与 nn.MultiheadAttention(dropout=..) 口径一致
+            dp = self.attn.dropout if self.training else 0.0
+            o = F.scaled_dot_product_attention(qq, kk, vv, dropout_p=dp)
+            o = o.transpose(1, 2).reshape(b, n, c)
+            return F.linear(o, self.attn.out_proj.weight,
+                            self.attn.out_proj.bias)
+
+        def forward(self, x):
+            b, C, H, W = x.shape
+            t = x.flatten(2).transpose(1, 2)     # (B, H*W, C)
+            q = self.norm1(t)
+            t = t + self.drop(self._attn(q, q, q))
+            t = t + self.drop(self.ff(self.norm2(t)))
+            return t.transpose(1, 2).reshape(b, C, H, W)
+
+    return Trans(), [(ch, h, w)]
+
+
+@register_module(
     "dense_block", " [Conv3x3→BN→ReLU→cat]×n (growth)", "basic",
     {"in_ch": {"type": int, "default": None, "auto": True},
      "growth": {"type": int, "default": 16},
@@ -241,6 +311,44 @@ def _concat(in_shapes, out_ch=None):
             return self.conv(torch.cat(xs, 1))
 
     return Cat(), [(oc, h, w)]
+
+
+@register_module(
+    "residual_out", "Conv3x3 (小随机初始化, 无BN/无激活) → 残差", "head",
+    {"in_ch": {"type": int, "default": None, "auto": True},
+     "out_ch": {"type": int, "default": 3},
+     "k": {"type": int, "default": 3, "range": (1, 7),
+           "help": "卷积核大小"},
+     "init_std": {"type": float, "default": 0.02, "range": (0.0, 0.2),
+                  "help": "初始残差幅度 (0=纯零初始化)"}})
+def _residual_out(in_shapes, in_ch=None, out_ch=3, k=3, init_std=0.02):
+    """编码器的**残差输出层**: 只算残差, 不负责构图。
+
+    为什么不能用 conv_block 收尾: conv_block = Conv→BN→ReLU, 输出恒非负又被
+    BN 归一化, 初始残差均值≈0.5 → 叠到载体上就是全图 +0.5 提亮 (实测 MSE
+    0.10 / PSNR 9.9dB, 大量像素直接被 clamp 到 1.0), 消息被冲掉; 换成纯零
+    初始化又会踩另一个坑 (见 init_std 说明)。所以: 无 BN、无激活、小随机。
+
+    init_std 为什么不是 0: 残差恒为 0 时, 第 0 步解码器看到的是一张"没水印"
+    的干净图, BCE 会迅速把它推到"输出常数 0.5"(BER=0.5 的解); 此后
+    dL_msg/d(残差)≈0, 编码器收不到消息梯度, 只剩 loss_img 一项 → 残差被压到
+    0, 解码器更没信号, 形成**死锁**, 训多少轮 BER 都钉在 0.5 (实测 300 步连
+    8 张图都过拟合不了)。给小随机初始化 (std=0.02 → 残差 RMS≈0.02,
+    PSNR≈34dB) 后解码器开局就有真实信号可学, 两侧才能一起往上走。
+    需要严格零初始化时显式传 init_std=0。
+    """
+    import torch.nn as nn
+    c, h, w = in_shapes[0]
+    in_ch = in_ch or c
+    conv = nn.Conv2d(in_ch, out_ch, k, 1, k // 2)
+    std = float(init_std or 0.0)
+    if std > 0:
+        nn.init.normal_(conv.weight, std=std)
+    else:
+        nn.init.zeros_(conv.weight)
+    nn.init.zeros_(conv.bias)
+    oh, ow = _conv_hw(h, w, k, 1)
+    return conv, [(out_ch, oh, ow)]
 
 
 @register_module(
