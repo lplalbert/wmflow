@@ -38,6 +38,15 @@
   .node { position:absolute; width:252px; background:var(--panel);
           border:1px solid var(--line); border-radius:10px; overflow:hidden;
           box-shadow:0 4px 18px rgba(0,0,0,.35); }
+  /* 整体链路图: 紧凑积木节点 + 分区标签 */
+  .node.mini { width:188px; }
+  .node.mini .head { padding:4px 8px; font-size:11px; }
+  .node.mini .body { padding:3px 8px; }
+  .node.mini .preview, .node.mini .caption { display:none; }
+  .node.mini .port-row { height:17px; font-size:10px; }
+  .lane-label { position:absolute; font-size:11px; font-weight:600;
+      letter-spacing:.06em; color:var(--acc); opacity:.85; pointer-events:none; }
+  .lane-label small { color:var(--dim); font-weight:400; letter-spacing:0; }
   .node .head { padding:7px 11px; font-size:12.5px; font-weight:600;
                 background:var(--panel2); border-bottom:1px solid var(--line);
                 display:flex; align-items:center; gap:8px; }
@@ -285,7 +294,12 @@
   </select></label>
   <label>msg_len <input id="benchMsgLen" type="number" value="30" style="width:60px" onchange="benchInvalidate()" oninput="benchInvalidate()"></label>
   <label>size <input id="benchSize" type="number" value="128" step="32" style="width:64px" onchange="benchInvalidate()" oninput="benchInvalidate()"></label>
-  <button class="primary" onclick="buildBench()">🔧 构建校验</button>
+  <button class="primary" onclick="showPanorama()">🔗 整体链路</button>
+  <button id="panoBack" onclick="backToBench()" style="display:none">↩ 单侧编辑</button>
+  <button id="panoZoomBtn" onclick="togglePanoZoom()" style="display:none">⤢ 适应窗口</button>
+  <label id="panoLayerWrap">噪声层 <select id="panoLayer" onchange="panoramaOn && showPanorama()">
+    <option value="none">none</option></select></label>
+  <button onclick="buildBench()">🔧 构建校验</button>
   <button onclick="runTrace()">▶ 逐积木追踪</button>
   <button onclick="benchClear()">清空组装台</button>
   <button onclick="openSaveRecipe()">💾 存为配方</button>
@@ -678,13 +692,20 @@ function exportUILog() {
 /* ================= 画布 ================= */
 function renderGraph() {
   const canvas = $('canvas');
-  [...canvas.querySelectorAll('.node')].forEach(n => n.remove());
+  [...canvas.querySelectorAll('.node,.lane-label')].forEach(n => n.remove());
   const svg = $('links');
   svg.innerHTML = '';
+  for (const l of (graph.labels || [])) {
+    const d = document.createElement('div');
+    d.className = 'lane-label';
+    d.style.left = l.x+'px'; d.style.top = l.y+'px';
+    d.innerHTML = esc(l.text) + (l.sub ? ` <small>${esc(l.sub)}</small>` : '');
+    canvas.appendChild(d);
+  }
   const pos = {};
   for (const n of graph.nodes) {
     const div = document.createElement('div');
-    div.className = 'node';
+    div.className = 'node' + (n.mini ? ' mini' : '');
     div.style.left = n.x+'px'; div.style.top = n.y+'px';
     const color = n.dot || TYPE_COLOR[n.tint] || 'var(--acc)';
     let ports = '';
@@ -904,8 +925,16 @@ function renderStart() {
   }
   $('startGroups').innerHTML = h || '<div class="start-empty">没有匹配的水印框架，换个关键词试试</div>';
 }
-function pickFramework(v) {
+function pickFramework(v, noRun) {
   logAction('选择框架', v);
+  // 换框架 = 换主体: 上一框架的暂存结构必须作废, 否则全景/训练会串味
+  if (ACTIVE_FW && ACTIVE_FW !== v) {
+    staged = {enc:null, dec:null};
+    renderStageBar();
+    panoramaOn = false;
+    if ($('panoBack')) $('panoBack').style.display = 'none';
+    if ($('panoZoomBtn')) $('panoZoomBtn').style.display = 'none';
+  }
   ACTIVE_FW = v;
   $('fw').value = v;
   mixSpec = null;
@@ -914,7 +943,7 @@ function pickFramework(v) {
   closeStart();
   const badge = $('fwBadge');
   if (badge) badge.textContent = '当前: ' + v;
-  setView('pipe');                       // graph 为空, setView 内部会跑一次 runDemo
+  if (!noRun) { setView('blocks'); showPanorama(); }  // 选完框架直接看整链
   if ($('tFw') && $('tFw').options.length) {
     const t = v.startsWith('algo:') ? 'hidden' : v;
     if ([...$('tFw').options].some(o => o.value === t)) $('tFw').value = t;
@@ -1017,7 +1046,9 @@ async function renderPalette() {
     if (!enc.length && !dec.length && !showNoise) continue;
     const open = !!q || g.framework === cur;
     const key = g.framework.replace(/[^A-Za-z0-9_]/g, '_');
-    let ch = '';
+    let ch = `<div class="mini-row" style="margin:0 0 8px 2px">` +
+      `<button class="primary" onclick="loadWholePair('${esc(g.framework)}')">` +
+      `🔗 整套载入 · 看全景</button></div>`;
     ch += palSubHTML(`编码器 · ${enc.length} 段`, key + '_enc',
       enc.map(s => segCardHTML(g.framework, 'encoder', s)).join(''), true,
       g.framework, 'encoder');
@@ -1216,6 +1247,188 @@ function drawBlocks(thumbs) {
   $('blockStatus').className = 'status';
 }
 
+/* ================= 整体链路: enc + 攻击 + dec 一张图 ================= */
+let panorama = null, panoramaOn = false, panoZoom = 1;
+
+function togglePanoZoom() {
+  if (!panoramaOn) return;
+  const c = $('canvas');
+  if (panoZoom < 1) {
+    panoZoom = 1;
+  } else {
+    const natural = Math.max(1800, $('canvas').offsetWidth);
+    panoZoom = Math.max(0.35, Math.min(1, ($('wrap').clientWidth - 30) / natural));
+  }
+  // offsetWidth/offsetTop 不受 transform 影响, 连线锚点不会错位
+  c.style.transform = panoZoom < 1 ? `scale(${panoZoom})` : '';
+  c.style.transformOrigin = '0 0';
+  $('panoZoomBtn').textContent = panoZoom < 1 ? '⤡ 原始大小' : '⤢ 适应窗口';
+}
+
+function panoId(side, id) {
+  if (id === 'image') return 'p_cover';
+  if (id === 'message') return 'p_msg';
+  return side + '_' + id;
+}
+
+function drawPanorama(p) {
+  const g = {nodes:[], links:[], labels:[]};
+  const STEP = 214, X0 = 300, ROW_E = 100, ROW_D = 510;
+  const chain = (side, spec, thumbs, y) => {
+    if (!spec) return {x: X0, last: null};
+    const sid = side === 'encoder' ? 'e' : 'd';
+    const isEnc = side === 'encoder';
+    spec.modules.forEach((m, i) => {
+      const md = MODULES[m.type] || {layers:'', category:'basic'};
+      const cat = md.category || 'basic';
+      const outType = m.type === 'bit_head' ? 'MESSAGE'
+        : (m.type === 'residual_add' || m.type === 'residual_out') ? 'IMAGE' : 'TENSOR';
+      const frm = (m.from && m.from.length) ? m.from : ['image'];
+      const ins = frm.map((f, k) => ({
+        name: f, type: f === 'message' ? 'MESSAGE'
+          : (f === 'image' ? 'IMAGE' : 'TENSOR')}));
+      const t = thumbs[m.id];
+      g.nodes.push({
+        id: panoId(sid, m.id), x: X0 + i * STEP, y, mini: true,
+        title: m.id + ' · ' + m.type, tint: outType, dot: CAT_COLOR[cat] || CAT_COLOR.basic,
+        badge: (t && t.shape) ? JSON.stringify(t.shape).replace(/[",]/g, '') : '',
+        inputs: ins, outputs: [{name: outType === 'MESSAGE' ? 'logits' : 'out', type: outType}],
+        onclick: () => editFromPanorama(m.id, side),
+      });
+      frm.forEach((f, k) => g.links.push({
+        from: [panoId(sid, f), 0], to: [panoId(sid, m.id), k], type: ins[k].type}));
+    });
+    return {x: X0 + spec.modules.length * STEP,
+            last: spec.modules.length ? panoId(sid, spec.modules[spec.modules.length - 1].id) : null};
+  };
+
+  const n = p.nodes;
+  const cap = (id, title, node, x, y, mini) => {
+    g.nodes.push({id, x, y, title, ...node, mini: !!mini});
+  };
+  cap('p_cover', '载体 cover', {
+    kind: 'image', tint: 'IMAGE', outputs: [{name: 'image', type: 'IMAGE'}],
+    preview: pvImage(n.cover.png), badge: p.size + '²'}, 30, ROW_E, false);
+  cap('p_msg', '消息 message', {
+    tint: 'MESSAGE', outputs: [{name: 'message', type: 'MESSAGE'}],
+    preview: pvBits(n.message.bits), badge: p.msg_len + 'bit'}, 30, ROW_E + 210, false);
+
+  const e = chain('encoder', p.enc.spec, p.enc.thumbs, ROW_E);
+  if (e.last) g.links.push({from: [e.last, 0], to: ['p_emb', 0], type: 'IMAGE'});
+  const embX = e.x + 26;
+  cap('p_emb', '水印图 embedded', {
+    tint: 'IMAGE', inputs: [{name: 'image', type: 'IMAGE'}],
+    outputs: [{name: 'image', type: 'IMAGE'}], preview: pvImage(n.embedded.png),
+    badge: n.embedded.psnr + ' dB'}, embX, ROW_E, false);
+
+  const atkX = embX + 290;
+  cap('p_attack', p.algorithmic ? '攻击层 (跳过积木)' : '噪声层 ' + p.layer, {
+    tint: 'IMAGE', dot: CAT_COLOR.util,
+    inputs: [{name: 'in', type: 'IMAGE'}], outputs: [{name: 'out', type: 'IMAGE'}],
+    preview: `<div class="caption">${esc(p.layer === 'none' ? '无攻击 (直通)'
+      : Object.entries(p.attack_params || {}).map(([k,v]) => k + '=' + v).join(' · ')
+      || p.layer)}</div>`}, atkX, ROW_E, false);
+  g.links.push({from: ['p_emb', 0], to: ['p_attack', 0], type: 'IMAGE'});
+
+  cap('p_attacked', '攻击后 attacked', {
+    tint: 'IMAGE', inputs: [{name: 'in', type: 'IMAGE'}],
+    outputs: [{name: 'image', type: 'IMAGE'}], preview: pvImage(n.attacked.png),
+    badge: n.attacked.psnr + ' dB'}, 30, ROW_D, false);
+  // 右上 → 左下的长桥接线, 穿过两行之间的空白区 (不是穿过节点)
+  g.links.push({from: ['p_attack', 0], to: ['p_attacked', 0], type: 'IMAGE'});
+
+  const d = chain('decoder', p.dec.spec, p.dec.thumbs, ROW_D);
+  g.links.push({from: ['p_attacked', 0], to: [panoId('d',
+    (p.dec.spec && p.dec.spec.modules[0]) ? p.dec.spec.modules[0].id : 'x'), 0],
+    type: 'IMAGE'});
+  if (d.last) g.links.push({from: [d.last, 0], to: ['p_decoded', 0], type: 'MESSAGE'});
+  cap('p_decoded', '提取比特', {
+    tint: 'METRICS', inputs: [{name: 'logits', type: 'MESSAGE'}],
+    preview: pvBits(n.decoded.bits, n.decoded.ref),
+    badge: 'BER ' + p.metrics.ber}, d.x + 26, ROW_D, false);
+
+  g.labels = [
+    {x:30, y:62, text:'① 编码器 ENCODER', sub:'cover + message → 水印图'},
+    {x:embX, y:340, text:'② 噪声层 NOISE', sub:'推理侧真实退化'},
+    {x:30, y:470, text:'③ 解码器 DECODER', sub:'含攻击图 → 提取比特'},
+  ];
+  graph = g;
+  $('canvas').style.minWidth = Math.max(1800, d.x + 320) + 'px';
+  renderGraph();
+}
+
+async function showPanorama() {
+  const fw = ACTIVE_FW || ($('fw') && $('fw').value) || 'hidden';
+  const layer = ($('panoLayer') && $('panoLayer').value) || 'none';
+  const st = $('blockStatus');
+  st.textContent = '整链追踪中 (编码 → 攻击 → 解码)...';
+  st.className = 'status';
+  // 两侧都暂存过时优先画用户改过的结构, 否则按框架原始配方
+  const body = (staged.enc && staged.dec)
+    ? {framework: fw, enc_spec: staged.enc, dec_spec: staged.dec, layer, seed: 0}
+    : {framework: fw, layer, seed: 0};
+  const d = await api('/api/panorama', body);
+  if (!d.ok) {
+    st.textContent = '全景失败: ' + d.error;
+    st.className = 'status err';
+    logAction('全景失败', d.error);
+    return;
+  }
+  panorama = d; panoramaOn = true;
+  $('panoBack').style.display = '';
+  $('panoZoomBtn').style.display = '';
+  drawPanorama(d);
+  st.innerHTML = `✓ <b>${esc(fw)}</b> 整链 · ${esc(d.note)} · PSNR ${d.metrics.psnr_embed}dB` +
+    ` · BER ${d.metrics.ber} (${d.metrics.bit_errors}/${d.metrics.n_bits})` +
+    (d.algorithmic ? ' · 传统算法无积木链' : ' · 点节点可改结构');
+  st.className = 'status ok';
+  logAction('整体链路', fw + ' / ' + layer);
+}
+function backToBench() {
+  panoramaOn = false;
+  panoZoom = 1;
+  $('canvas').style.transform = '';
+  $('panoBack').style.display = 'none';
+  $('panoZoomBtn').style.display = 'none';
+  $('canvas').style.minWidth = '';
+  if (blocksSpec) drawBlocks({});
+  else drawPanorama(panorama);   // 没有单侧结构时保留全景, 别留空画布
+}
+function editFromPanorama(mid, side) {
+  const spec = side === 'encoder' ? panorama.enc.spec : panorama.dec.spec;
+  if (!spec) return;
+  // 先把整链两侧都暂存, 改完重绘时才不会退回原始配方
+  if (panorama.enc.spec) staged.enc = JSON.parse(JSON.stringify(panorama.enc.spec));
+  if (panorama.dec.spec) staged.dec = JSON.parse(JSON.stringify(panorama.dec.spec));
+  renderStageBar();
+  $('benchMode').value = side;
+  blocksSpec = spec;
+  benchSide = {}; benchSide[side] = spec; benchSideVer = benchVer;
+  const g = COMPONENTS && COMPONENTS.groups.find(x => x.framework === ACTIVE_FW);
+  if (g) benchSegs = JSON.parse(JSON.stringify(g[side]));
+  if (spec.input.message) $('benchMsgLen').value = spec.input.message[0];
+  if (spec.input.image) $('benchSize').value = spec.input.image[1];
+  renderBenchStrip();
+  openEdit(mid);
+}
+function loadWholePair(fw) {
+  logAction('载入整套', fw);
+  pickFramework(fw, true);          // 选框架但不立刻跑流水线
+  const m = FRAMEWORKS && FRAMEWORKS[fw];
+  if (m) {
+    if ($('benchMsgLen')) $('benchMsgLen').value = m.msg_len || 30;
+    if ($('benchSize')) $('benchSize').value = m.size || 128;
+  }
+  const r = RECIPES && RECIPES[fw];
+  if (r) {
+    staged.enc = JSON.parse(JSON.stringify(r.encoder));
+    staged.dec = JSON.parse(JSON.stringify(r.decoder));
+    renderStageBar(); renderTrainFwOptions();
+  }
+  setView('blocks');
+  showPanorama();
+}
+
 async function runTrace() {
   if (!blocksSpec) {
     const r = await buildBench();
@@ -1272,9 +1485,11 @@ async function commitSwap(patch, okMsg) {
   }
   benchVer++; benchSide = {};      // 结构变了: 在途构建作废, 缓存重写
   blocksSpec = r.spec;
-  benchSide['message' in r.spec.input ? 'encoder' : 'decoder'] = r.spec;
+  const _side = 'message' in r.spec.input ? 'enc' : 'dec';
+  benchSide[_side === 'enc' ? 'encoder' : 'decoder'] = r.spec;
   benchSideVer = benchVer;        // 标记缓存对应的台子版本
-  drawBlocks({});
+  staged[_side] = JSON.parse(JSON.stringify(r.spec));
+  if (panoramaOn) showPanorama(); else drawBlocks({});
   $('editStatus').textContent = okMsg;
   $('editStatus').className = 'status ok';
   return true;
@@ -2115,7 +2330,8 @@ function setView(v) {
   else if (v==='blocks') {
     setSide('lib');
     renderPalette(); renderBenchStrip(); renderStageBar();
-    if (blocksSpec) drawBlocks({});
+    if (panoramaOn && panorama) drawPanorama(panorama);
+    else if (blocksSpec) drawBlocks({});
   }
   else if (v==='train') { initTrainUI(); if (trainTimer) clearInterval(trainTimer);
          trainTimer = setInterval(trainPoll, 2000); trainPoll(); }
@@ -2359,6 +2575,8 @@ function loadAgentSpec() {
   }
   fillLayerSelect($('layer'), true);          // 流水线退化层: 后端全量清单
   if ($('layer').value === 'none') $('layer').value = 'none';
+  fillLayerSelect($('panoLayer'), true);      // 整体链路的噪声层下拉
+  if ($('panoLayer')) $('panoLayer').value = 'none';
   renderStageBar();
   await refreshCustom();
   openStart();                 // 首屏先选框架, 不等组件库 (组件库构建 10 张网很慢)

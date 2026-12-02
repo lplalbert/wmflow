@@ -399,6 +399,163 @@ def op_trace(d):
     return {"ok": True, "output": built.output_id, "thumbs": thumbs}
 
 
+def op_panorama(d):
+    """编码器 + 攻击层 + 解码器**一次前向**的整链追踪。
+
+    和 op_trace(单独一侧) 的区别: 这里 decoder 的输入是编码器真输出再经攻击层,
+    所以中间图、PSNR、BER 都是同一条数据流上的, 能整体看懂一个水印框架。
+    返回 enc/dec 两侧的逐积木 thumbs + 链路节点 + 指标。
+    """
+    import numpy as np
+    import torch
+
+    try:
+        fw = str(d.get("framework") or "hidden")
+        ck = None
+        # 传统 (非学习) 算法没有积木链, 用闭包跑同一条链路, 只画算法块
+        if fw.startswith("algo:") or fw == "lsb_toy":
+            from wmflow.model_zoo import resolve as _resolve
+            model = _resolve({"framework": fw, "msg_len": d.get("msg_len"),
+                              "size": d.get("size") or 128})
+            size, msg_len = int(model["size"]), int(model["msg_len"])
+            cover = _demo_cover(size, d.get("cover_upload"))
+            seed = int(d.get("seed", 0))
+            bits = np.random.default_rng(seed).integers(0, 2, size=msg_len).astype(np.uint8)
+            strength = float(d.get("strength", 1.0))
+            emb = model["encode"](cover, bits, strength)
+            attacked = np.ascontiguousarray(emb)
+            layer = d.get("layer", "none") or "none"
+            attack_params = {}
+            if layer != "none":
+                from wmflow.nodes_core import run_layer
+                attacked, attack_params = run_layer(
+                    layer, attacked, np.random.default_rng(seed + 1))
+            dec_bits = model["decode"](attacked)
+            L = min(len(dec_bits), len(bits))
+            errs = int(np.sum(dec_bits[:L] != bits[:L]))
+            mse = float(np.mean((emb - cover) ** 2))
+            mse_a = float(np.mean((attacked - cover) ** 2))
+            return {
+                "ok": True, "framework": fw, "note": model["note"],
+                "size": size, "msg_len": msg_len, "layer": layer,
+                "attack_params": attack_params, "algorithmic": True,
+                "enc": {"spec": None, "output": None, "thumbs": {},
+                        "title": model["note"] + " · 嵌入"},
+                "dec": {"spec": None, "output": None, "thumbs": {},
+                        "title": model["note"] + " · 提取"},
+                "nodes": {
+                    "cover": {"kind": "image", "png": _png_b64(cover)},
+                    "message": {"kind": "bits", "bits": bits.astype(np.uint8).tolist()},
+                    "embedded": {"kind": "image", "png": _png_b64(emb),
+                                 "psnr": round(float(10 * np.log10(1 / max(mse, 1e-10))), 2)},
+                    "attacked": {"kind": "image", "png": _png_b64(attacked),
+                                 "psnr": round(float(10 * np.log10(1 / max(mse_a, 1e-10))), 2)},
+                    "decoded": {"kind": "bits", "bits": np.asarray(dec_bits).tolist(),
+                                "ref": bits.astype(np.uint8).tolist()},
+                },
+                "metrics": {"ber": round(errs / max(L, 1), 4), "bit_errors": errs,
+                            "n_bits": L,
+                            "psnr_embed": round(float(10 * np.log10(1 / max(mse, 1e-10))), 2),
+                            "psnr_attacked": round(float(10 * np.log10(1 / max(mse_a, 1e-10))), 2)},
+            }
+        # 模型来源优先级与 model_zoo.resolve 一致: 组装台暂存 > ckpt > 内置配方
+        if d.get("enc_spec") and d.get("dec_spec"):
+            enc_s, dec_s = NetSpec(d["enc_spec"]), NetSpec(d["dec_spec"])
+            note = "组装台暂存结构"
+        else:
+            ck = None
+            if d.get("ckpt_path"):
+                from wmflow.train import RUNS_DIR
+                real = os.path.realpath(d["ckpt_path"])
+                runs_root = os.path.realpath(RUNS_DIR)
+                if not (real == runs_root or real.startswith(runs_root + os.sep)):
+                    raise ValueError("ckpt 须在 runs/ 目录下")
+                ck = torch.load(real, map_location="cpu", weights_only=True)
+            if ck is not None:
+                enc_s, dec_s = NetSpec(ck["spec_enc"]), NetSpec(ck["spec_dec"])
+                note = f"训练权重 ({ck.get('recipe') or ck.get('framework') or 'ckpt'})"
+            else:
+                if fw.startswith("custom:"):
+                    from wmflow import custom_recipes as crec
+                    enc_s, dec_s, _meta = crec.pair(fw.split(":", 1)[1])
+                elif fw in RECIPES:
+                    enc_s, dec_s, _meta = RECIPES[fw]()
+                else:
+                    raise ValueError(f"未知框架 '{fw}'")
+                note = "内置配方"
+        size = int(enc_s.inputs["image"][1])
+        msg_len = int(enc_s.inputs["message"][0])
+        # 跨框架混搭时 dec 的 bit_head 消息长要和 enc 对齐
+        want = msg_len
+        heads = [{"id": m["id"], "params": {"msg_len": want}}
+                 for m in dec_s.modules if m["type"] == "bit_head"]
+        if heads and dec_s.modules[-1].get("params", {}).get("msg_len") != want:
+            dec_s = dec_s.apply_patch(heads)
+
+        enc_b, dec_b = enc_s.build(), dec_s.build()
+        enc_m, dec_m = enc_b.as_module(), dec_b.as_module()
+        if ck is not None:
+            enc_m.load_state_dict(ck["enc"])
+            dec_m.load_state_dict(ck["dec"])
+        enc_m.eval(); dec_m.eval()
+
+        cover = _demo_cover(size, d.get("cover_upload"))
+        seed = int(d.get("seed", 0))
+        bits = np.random.default_rng(seed).integers(0, 2, size=msg_len).astype(np.float32)
+        x = torch.from_numpy(np.ascontiguousarray(cover.transpose(2, 0, 1)))[None].float()
+        m = torch.from_numpy(bits)[None]
+        with torch.no_grad():
+            emb, env_e = enc_b.forward_trace({"image": x, "message": m})
+            strength = float(d.get("strength", 1.0))
+            emb_np = (1 - strength) * cover + strength * np.clip(
+                emb[0].permute(1, 2, 0).cpu().numpy(), 0, 1)
+            attacked = np.ascontiguousarray(emb_np)
+            layer = d.get("layer", "none") or "none"
+            attack_params = {}
+            if layer != "none":
+                from wmflow.nodes_core import run_layer
+                attacked, attack_params = run_layer(
+                    layer, attacked, np.random.default_rng(seed + 1))
+            ax = torch.from_numpy(np.ascontiguousarray(attacked.transpose(2, 0, 1)))[None].float()
+            logits, env_d = dec_b.forward_trace({"image": ax})
+            dec_bits = (logits[0] > 0).cpu().numpy().astype(np.uint8)
+
+        def thumbs_of(env, spec):
+            inp = set(spec.inputs)
+            return {k: {"shape": list(v.shape) if hasattr(v, "shape") else None,
+                        **_thumb(v)}
+                    for k, v in env.items() if k not in inp}
+
+        errs = int(np.sum(dec_bits != bits.astype(np.uint8)))
+        mse = float(np.mean((emb_np - cover) ** 2))
+        mse_a = float(np.mean((attacked - cover) ** 2))
+        return {
+            "ok": True, "framework": fw, "note": note,
+            "size": size, "msg_len": msg_len, "layer": layer,
+            "attack_params": attack_params,
+            "enc": {"spec": enc_s.spec, "output": enc_b.output_id,
+                    "thumbs": thumbs_of(env_e, enc_s)},
+            "dec": {"spec": dec_s.spec, "output": dec_b.output_id,
+                    "thumbs": thumbs_of(env_d, dec_s)},
+            "nodes": {
+                "cover": {"kind": "image", "png": _png_b64(cover)},
+                "message": {"kind": "bits", "bits": bits.astype(np.uint8).tolist()},
+                "embedded": {"kind": "image", "png": _png_b64(emb_np),
+                             "psnr": round(float(10 * np.log10(1 / max(mse, 1e-10))), 2)},
+                "attacked": {"kind": "image", "png": _png_b64(attacked),
+                             "psnr": round(float(10 * np.log10(1 / max(mse_a, 1e-10))), 2)},
+                "decoded": {"kind": "bits", "bits": dec_bits.tolist(),
+                            "ref": bits.astype(np.uint8).tolist()},
+            },
+            "metrics": {"ber": round(errs / msg_len, 4), "bit_errors": errs,
+                        "n_bits": msg_len,
+                        "psnr_embed": round(float(10 * np.log10(1 / max(mse, 1e-10))), 2),
+                        "psnr_attacked": round(float(10 * np.log10(1 / max(mse_a, 1e-10))), 2)},
+        }
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 # ---------------------------------------------------------------- 数据集/训练
 _env_roots = os.environ.get("WMFLOW_FS_ROOTS")
 FS_ROOTS = ([r for r in _env_roots.split(os.pathsep) if r] if _env_roots
@@ -860,6 +1017,7 @@ OPS = {
     "modules": op_modules, "recipes": op_recipes, "build": op_build,
     "swap": op_swap, "prompt": op_prompt, "apply_reply": op_apply_reply,
     "forward": op_forward, "run_demo": op_run_demo, "trace": op_trace,
+    "panorama": op_panorama,
     "layers": op_layers, "defaults": op_defaults,
     "fs": op_fs, "train_start": op_train_start, "train_status": op_train_status,
     "train_stop": op_train_stop, "runs": op_runs, "runs_list": op_runs_list,

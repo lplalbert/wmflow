@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""整体链路 (/api/panorama) 回归测试。"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import webui  # noqa: E402
+
+
+def check(cond, msg):
+    if not cond:
+        raise AssertionError(msg)
+
+
+def test_neural_panorama():
+    r = webui.op_panorama({"framework": "hidden", "layer": "jpeg75", "seed": 0})
+    check(r.get("ok"), "hidden 全景失败: " + str(r.get("error")))
+    check(len(r["enc"]["thumbs"]) > 0, "enc 逐块追踪为空")
+    check(len(r["dec"]["thumbs"]) > 0, "dec 逐块追踪为空")
+    check(r["enc"]["spec"]["input"]["message"], "enc 应有 message 输入")
+    check("message" not in r["dec"]["spec"]["input"], "dec 不该有 message 输入")
+    for k in ("cover", "message", "embedded", "attacked", "decoded"):
+        check(k in r["nodes"], "缺节点 " + k)
+    check(0 <= r["metrics"]["ber"] <= 1, "BER 越界")
+    check(r["metrics"]["psnr_embed"] > 10, "PSNR 异常低")
+    # 指标必须是 Python float, 否则 API 的 json.dumps 会炸 (踩过 np.float64)
+    json.dumps(r)
+    print("[ok] neural panorama")
+
+
+def test_classic_panorama():
+    r = webui.op_panorama({"framework": "algo:dct_qim", "layer": "none", "seed": 0})
+    check(r.get("ok"), "传统算法全景失败: " + str(r.get("error")))
+    check(r.get("algorithmic"), "应标记为 algorithmic")
+    check(r["enc"]["spec"] is None and r["dec"]["spec"] is None,
+          "传统算法不该有积木 spec")
+    check(r["metrics"]["ber"] == 0, "DCT-QIM 干净往返 BER 应为 0")
+    json.dumps(r)
+    print("[ok] classic panorama")
+
+
+def test_staged_spec_panorama():
+    from wmflow.recipes import hidden
+    enc, dec, _ = hidden()
+    r = webui.op_panorama({
+        "framework": "hidden", "enc_spec": enc.spec, "dec_spec": dec.spec,
+        "layer": "none", "seed": 7,
+    })
+    check(r.get("ok"), "暂存结构全景失败: " + str(r.get("error")))
+    check(r["note"] == "组装台暂存结构", "未使用暂存结构")
+    check(r["msg_len"] == enc.inputs["message"][0], "消息长不对")
+    json.dumps(r)
+    print("[ok] staged spec panorama")
+
+
+if __name__ == "__main__":
+    test_neural_panorama()
+    test_classic_panorama()
+    test_staged_spec_panorama()
+    print("ALL PANORAMA TESTS PASSED")

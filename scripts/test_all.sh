@@ -21,6 +21,7 @@ TESTS=(
   tests/test_train_val.py
   tests/test_train_attacks.py
   tests/test_evaluate.py
+  tests/test_panorama.py
   tests/test_webui_auth.py
   tests/test_runs_list.py
 )
