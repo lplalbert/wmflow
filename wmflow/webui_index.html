@@ -82,6 +82,38 @@
   .caption { color:var(--dim); font-size:10.5px; margin-top:4px;
              font-family:ui-monospace,monospace; }
 
+  /* 可编辑节点: 默认只露英文模块名 + 中文短释义, 点开才显示参数 */
+  .node.editable { cursor:grab; user-select:none; }
+  .node.editable.dragging { cursor:grabbing; opacity:.9; z-index:9 !important;
+      box-shadow:0 10px 30px rgba(0,0,0,.6); }
+  .node .head .zh { font-size:11px; font-weight:400; color:var(--dim);
+      margin-left:6px; }
+  .node .head .twist { margin-left:auto; font-size:10px; color:var(--dim);
+      cursor:pointer; padding:0 4px; }
+  .node .head .twist:hover { color:var(--acc); }
+  .node .head .badge.with-twist { margin-left:2px; }
+  .node .detail { display:none; border-top:1px solid var(--line);
+      padding:7px 11px; }
+  .node.open .detail { display:block; }
+  .node .detail .kv { font-size:10.5px; color:var(--dim);
+      font-family:ui-monospace,monospace; margin-bottom:4px; }
+  .node .detail .kv b { color:var(--fg); font-weight:600; }
+  .node .detail textarea { width:100%; font-family:ui-monospace,monospace;
+      font-size:10px; padding:4px 6px; }
+  .node .detail button { font-size:10px; padding:2px 8px; }
+  /* 端口可拖线 */
+  .node.editable .port-dot { cursor:crosshair; width:12px; height:12px; }
+  .node.editable .port-dot:hover { transform:scale(1.35); box-shadow:0 0 0 3px rgba(79,140,255,.35); }
+  .port-dot.wiring { box-shadow:0 0 0 4px rgba(63,185,111,.55) !important; }
+  #wirePreview { position:absolute; inset:0; width:100%; height:100%;
+      pointer-events:none; overflow:visible; z-index:5; }
+  /* 画布拖放高亮 */
+  .canvas.drop-target { outline:2px dashed var(--ok); outline-offset:-8px; }
+  .canvas.drop-target::after { content:'松手放到这里 · 新增模块';
+      position:fixed; top:64px; left:50%; transform:translateX(-50%);
+      background:rgba(63,185,111,.9); color:#fff; padding:6px 16px;
+      border-radius:99px; font-size:12px; z-index:30; pointer-events:none; }
+
   .side { width:340px; flex:none; border-left:1px solid var(--line);
           background:var(--panel); display:flex; flex-direction:column; min-height:0; }
   .side .tabs { display:flex; border-bottom:1px solid var(--line); flex:none; }
@@ -213,6 +245,9 @@
   .pal-group h4 .mini:hover { border-color:var(--acc); }
   .seg-card { background:var(--panel2); border:1px solid var(--line);
       border-radius:8px; padding:7px 10px; margin-bottom:6px; }
+  .seg-card[draggable="true"] { cursor:grab; }
+  .seg-card[draggable="true"]:active { cursor:grabbing; }
+  .seg-card.drop-ok { border-color:var(--ok); background:rgba(63,185,111,.14); }
   .seg-card .t { font-size:12px; font-weight:600; display:flex; gap:6px;
       align-items:center; }
   .seg-card .t .f { font-size:9.5px; padding:0 6px; border-radius:99px;
@@ -322,6 +357,7 @@
   <label class="bench-only">msg_len <input id="benchMsgLen" type="number" value="30" style="width:60px" onchange="benchInvalidate()" oninput="benchInvalidate()"></label>
   <label class="bench-only">size <input id="benchSize" type="number" value="128" step="32" style="width:64px" onchange="benchInvalidate()" oninput="benchInvalidate()"></label>
   <button class="bench-only" onclick="buildBench()">🔧 构建校验</button>
+  <button class="bench-only" onclick="autoLayout()">✨ 美化布局</button>
   <button class="bench-only" onclick="runTrace()">▶ 逐积木追踪</button>
   <button class="bench-only" onclick="benchClear()">清空组装台</button>
   <button class="bench-only" onclick="openSaveRecipe()">💾 存为配方</button>
@@ -359,6 +395,7 @@
   <div class="canvas-wrap" id="wrap">
     <div class="canvas" id="canvas">
       <svg class="links" id="links"></svg>
+      <svg id="wirePreview" style="display:none"></svg>
     </div>
     <!-- 训练面板 -->
     <div class="train-grid" id="trainPanel" style="display:none">
@@ -627,6 +664,14 @@ const TYPE_COLOR = { IMAGE:'var(--c-image)', MESSAGE:'var(--c-msg)',
   PARAMS:'var(--dim)' };
 const CAT_COLOR = { basic:'#4f8cff', message:'#e0a33e', fusion:'#3fb96f',
   head:'#e05e5e', attention:'#b573ff', auto:'#9aa3b2', util:'#9aa3b2' };
+// 模块中文短释义: 节点默认只露英文 type + 这一句, 参数收进详情
+const MODULE_ZH = {
+  conv_block:'卷积提取', down_block:'下采样', up_block:'上采样', res_block:'残差块',
+  se_block:'通道注意力', trans_block:'Transformer块', dense_block:'密集连接',
+  msg_map:'消息映射', concat:'特征融合', residual_out:'残差输出',
+  residual_add:'加回载体', bit_head:'比特头', clamp_img:'像素截断',
+  identity:'直通', adapter1x1:'通道适配',
+};
 const $ = id => document.getElementById(id);
 // 配方标题/备注是用户自由文本, 进 innerHTML 前必须转义 (公网无鉴权时防持久化 XSS)
 function esc(s) {
@@ -635,6 +680,8 @@ function esc(s) {
 }
 let RECIPES=null, MODULES=null;
 let view='pipe', graph={nodes:[],links:[]}, blocksSpec=null, editSel=null, mixSpec=null;
+// 节点手工布局: id -> {x,y}; 端口拖线状态
+let nodeLayout = {}, openNodes = {}, wire = null;
 let COMPONENTS=null, benchSegs=[];
 let agentPendingSpec=null;   // agent 产出的网络, 供「载入到积木链」
 let benchSide = {};          // 组装台已构建的两侧 NetSpec (encoder/decoder), 存配方用
@@ -730,6 +777,16 @@ function exportUILog() {
 }
 
 /* ================= 画布 ================= */
+function linkPath(x1, y1, x2, y2, crossLane) {
+  if (crossLane) {
+    const gutter = Math.max(x1, x2) + 44;
+    return `M ${x1} ${y1} L ${gutter} ${y1} L ${gutter} ${y2} L ${x2} ${y2}`;
+  }
+  if (Math.abs(y2 - y1) < 8) return `M ${x1} ${y1} L ${x2} ${y2}`;
+  const mid = x1 + Math.max(28, (x2 - x1) / 2);
+  return `M ${x1} ${y1} L ${mid} ${y1} L ${mid} ${y2} L ${x2} ${y2}`;
+}
+
 function renderGraph() {
   const canvas = $('canvas');
   [...canvas.querySelectorAll('.node,.lane-label,.lane')].forEach(n => n.remove());
@@ -756,32 +813,57 @@ function renderGraph() {
   }
   const pos = {};
   for (const n of graph.nodes) {
+    // 手工布局优先 (节点拖动 / 美化后写回 nodeLayout)
+    const custom = nodeLayout[n.id];
+    if (custom) { n.x = custom.x; n.y = custom.y; }
     const div = document.createElement('div');
-    div.className = 'node' + (n.mini ? ' mini' : '');
+    div.className = 'node' + (n.mini ? ' mini' : '') + (n.editable ? ' editable' : '');
+    div.dataset.nid = n.id;
     div.style.left = n.x+'px'; div.style.top = n.y+'px';
+    if (openNodes[n.id]) div.classList.add('open');
     const color = n.dot || TYPE_COLOR[n.tint] || 'var(--acc)';
+    const zh = n.zh ? `<span class="zh">${esc(n.zh)}</span>` : '';
+    const editable = !!n.editable;
+    const twist = editable
+      ? `<span class="twist" title="展开/收起参数">▾</span>` : '';
     let ports = '';
-    (n.inputs||[]).forEach(p => {
+    (n.inputs||[]).forEach((p, pi) => {
       const c = TYPE_COLOR[p.type] || '#888';
-      ports += `<div class="port-row in"><span class="port-dot"
-        style="background:${c}"></span><span class="ptype" style="color:${c}">${p.type}</span>
-        <span class="pname">${p.name}</span></div>`;
+      ports += `<div class="port-row in"><span class="port-dot" data-dir="in"
+        data-port="${pi}" style="background:${c}"></span><span class="ptype" style="color:${c}">${p.type}</span>
+        <span class="pname">${esc(p.name)}</span></div>`;
     });
-    (n.outputs||[]).forEach(p => {
+    (n.outputs||[]).forEach((p, pi) => {
       const c = TYPE_COLOR[p.type] || '#888';
-      ports += `<div class="port-row out"><span class="pname">${p.name}</span>
+      ports += `<div class="port-row out"><span class="pname">${esc(p.name)}</span>
         <span class="ptype" style="color:${c}">${p.type}</span>
-        <span class="port-dot" style="background:${c}"></span></div>`;
+        <span class="port-dot" data-dir="out" data-port="${pi}"
+        style="background:${c}"></span></div>`;
     });
+    let detail = '';
+    if (editable && n.detailHtml) detail = `<div class="detail">${n.detailHtml}</div>`;
     div.innerHTML = `
       <div class="head"><span class="dot" style="background:${color}"></span>
-        ${n.title}<span class="badge">${n.badge||''}</span></div>
-      <div class="body">${ports}<div class="preview">${n.preview||''}</div>
-        <div class="caption">${n.caption||''}</div></div>`;
-    if (n.onclick) div.onclick = n.onclick;
+        <span class="ttl">${n.title}</span>${zh}${twist}
+        <span class="badge${twist ? ' with-twist' : ''}">${n.badge||''}</span></div>
+      <div class="body">${ports}${n.preview ? `<div class="preview">${n.preview}</div>` : ''}
+        ${n.caption ? `<div class="caption">${n.caption}</div>` : ''}</div>
+      ${detail}`;
     canvas.appendChild(div);
+    // 折叠开关: 点标题栏空白处切详情; 拖动另走 pointer 逻辑
+    if (editable) {
+      const tw = div.querySelector('.twist');
+      if (tw) tw.onclick = e => {
+        e.stopPropagation();
+        openNodes[n.id] = !openNodes[n.id];
+        renderGraph();            // 重绘以精确测量展开后的端口锚点
+      };
+      attachNodeDrag(div, n);
+    } else if (n.onclick) {
+      div.onclick = n.onclick;
+    }
     // 精确测量端口锚点 (端口点相对节点的偏移)
-    pos[n.id] = {x:n.x, y:n.y, w:div.offsetWidth, inY:[], outY:[]};
+    pos[n.id] = {x:n.x, y:n.y, w:div.offsetWidth, h:div.offsetHeight, inY:[], outY:[]};
     div.querySelectorAll('.port-row.in').forEach((row,i) => {
       pos[n.id].inY[i] = n.y + row.offsetTop + row.offsetHeight/2;
     });
@@ -789,39 +871,155 @@ function renderGraph() {
       pos[n.id].outY[i] = n.y + row.offsetTop + row.offsetHeight/2;
     });
   }
-  const canvasW = canvas.offsetWidth || $('canvas').offsetWidth || 2000;
+  graphPos = pos;
+  redrawLinks();
+}
+
+/* ---- 节点拖动 / 端口连线 (仅可编辑节点) ---- */
+function attachNodeDrag(div, n) {
+  let drag = null;
+  div.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    const dot = e.target.closest('.port-dot');
+    if (dot) { startWire(e, n, dot); return; }   // 端口优先: 走连线
+    if (e.target.closest('.detail')) return;      // 详情区不拖动
+    if (e.target.closest('.twist')) return;
+    const canvas = $('canvas');
+    const gp = graphPos[n.id] || {};
+    drag = {sx:e.clientX, sy:e.clientY, ox:n.x, oy:n.y,
+            baseIn:(gp.inY||[]).slice(), baseOut:(gp.outY||[]).slice(),
+            moved:false};
+    div.setPointerCapture(e.pointerId);
+    div.classList.add('dragging');
+    e.preventDefault();
+  });
+  div.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+    if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+    n.x = Math.max(0, drag.ox + dx);
+    n.y = Math.max(0, drag.oy + dy);
+    div.style.left = n.x+'px'; div.style.top = n.y+'px';
+    nodeLayout[n.id] = {x:n.x, y:n.y};           // 记住手工位置
+    if (graphPos[n.id]) {
+      const p = graphPos[n.id];
+      p.x = n.x; p.y = n.y;
+      p.inY = drag.baseIn.map(v => v + dy);      // 端口锚点按原始位置+位移重算
+      p.outY = drag.baseOut.map(v => v + dy);
+    }
+    redrawLinks();
+  });
+  const end = e => {
+    if (!drag) return;
+    div.classList.remove('dragging');
+    try { div.releasePointerCapture(e.pointerId); } catch (_) {}
+    if (drag.moved) logAction('移动节点', n.id);
+    else if (!e.target.closest('.port-dot') && !e.target.closest('.twist')
+             && !e.target.closest('.detail')) {
+      // 单击节点头/体: 展开详情
+      openNodes[n.id] = !openNodes[n.id];
+      renderGraph();
+    }
+    drag = null;
+  };
+  div.addEventListener('pointerup', end);
+  div.addEventListener('pointercancel', end);
+}
+
+function startWire(e, srcNode, dot) {
+  e.stopPropagation(); e.preventDefault();
+  const dir = dot.dataset.dir;
+  const pi = +dot.dataset.port;
+  const p = graphPos[srcNode.id];
+  const y = (dir === 'out' ? p.outY[pi] : p.inY[pi]) ?? (p.y + 40);
+  const x = dir === 'out' ? p.x + p.w : p.x;
+  wire = {src:srcNode.id, dir, port:pi, x, y, color:dot.style.background};
+  dot.classList.add('wiring');
+  const pre = $('wirePreview');
+  pre.style.display = '';
+  const wrap = $('wrap'), canvas = $('canvas');
+  // 预览 SVG 与画布同尺寸
+  pre.setAttribute('viewBox', `0 0 ${canvas.scrollWidth} ${canvas.scrollHeight}`);
+  const move = ev => {
+    const r = canvas.getBoundingClientRect();
+    const mx = ev.clientX - r.left + wrap.scrollLeft;
+    const my = ev.clientY - r.top + wrap.scrollTop;
+    const d = wire.dir === 'out'
+      ? linkPath(wire.x, wire.y, mx, my, false)
+      : linkPath(mx, my, wire.x, wire.y, false);
+    pre.innerHTML = `<path d="${d}" fill="none" stroke="${wire.color || '#4f8cff'}"
+      stroke-width="2.4" stroke-dasharray="6 4" opacity="0.9"/>`;
+  };
+  const up = ev => {
+    document.removeEventListener('pointermove', move);
+    document.removeEventListener('pointerup', up);
+    pre.style.display = 'none'; pre.innerHTML = '';
+    dot.classList.remove('wiring');
+    const target = document.elementFromPoint(ev.clientX, ev.clientY);
+    const tdot = target && target.closest('.port-dot');
+    if (tdot && tdot !== dot) {
+      const tnode = tdot.closest('.node');
+      if (tnode && tnode.dataset.nid) {
+        const wantDir = wire.dir === 'out' ? 'in' : 'out';
+        if (tdot.dataset.dir === wantDir) {
+          const from = wire.dir === 'out'
+            ? {id:wire.src, to:tnode.dataset.nid, toPort:+tdot.dataset.port}
+            : {id:tnode.dataset.nid, to:wire.src, toPort:wire.port};
+          wire = null;
+          rewireByDrag(from);
+          return;
+        }
+      }
+    }
+    wire = null;
+  };
+  document.addEventListener('pointermove', move);
+  document.addEventListener('pointerup', up);
+}
+
+async function rewireByDrag(conn) {
+  // 目标模块 from[port] = 源模块 id; 走后端 swap, 自动重适配 + build 兜底
+  const targetMod = blocksSpec.modules.find(m => m.id === conn.to);
+  if (!targetMod) return;
+  // 若 from 为空, 用隐式前驱补齐; 这里直接以连线为准
+  const newFrom = Array.isArray(targetMod.from) ? targetMod.from.slice() : [];
+  const idx = conn.toPort;
+  while (newFrom.length <= idx) {
+    const prev = blocksSpec.modules[blocksSpec.modules.indexOf(targetMod) - 1];
+    newFrom.push(prev ? prev.id : Object.keys(blocksSpec.input)[0]);
+  }
+  newFrom[idx] = conn.id;
+  logAction('拖线改数据流', `${conn.id} → ${conn.to}[${idx}]`);
+  const st = $('blockStatus');
+  st.textContent = '接线中...'; st.className = 'status';
+  const ok = await commitSwap([{op:'rewire', id:conn.to, from:newFrom}],
+    `✓ 已接线 ${conn.id} → ${conn.to}[${idx}]`);
+  if (!ok) { st.textContent = '接线失败 (形状不兼容, 已回滚)'; st.className = 'status err'; }
+}
+
+function redrawLinks() {
+  const svg = $('links');
+  if (!svg) return;
+  svg.innerHTML = '';
   for (const l of graph.links) {
-    const a = pos[l.from[0]], b = pos[l.to[0]];
+    const a = graphPos[l.from[0]], b = graphPos[l.to[0]];
     if (!a || !b) continue;
     const x1 = a.x + a.w, y1 = a.outY[l.from[1]] ?? a.y+40;
     const x2 = b.x, y2 = b.inY[l.to[1]] ?? b.y+40;
     const col = TYPE_COLOR[l.type] || '#555';
-    const mk = (d, dash) => {
-      const p = document.createElementNS('http://www.w3.org/2000/svg','path');
-      p.setAttribute('d', d);
-      p.setAttribute('fill','none');
-      p.setAttribute('stroke', col);
-      p.setAttribute('stroke-width', l.crossLane ? '2' : '2.2');
-      p.setAttribute('opacity', l.crossLane ? '0.6' : '0.9');
-      p.setAttribute('stroke-linecap','round');
-      p.setAttribute('stroke-linejoin','round');
-      if (dash) p.setAttribute('stroke-dasharray','6 5');
-      svg.appendChild(p);
-    };
-    if (l.crossLane) {
-      // 折返线：从右侧出发，走画布右缘的竖直通道，再回到下排左侧入口
-      const gutter = Math.max(x1, x2, b.x + b.w) + 44;
-      mk(`M ${x1} ${y1} L ${gutter} ${y1} L ${gutter} ${y2} L ${x2} ${y2}`, true);
-    } else if (Math.abs(y2 - y1) < 8) {
-      // 同一行：直线（最短、最清晰）
-      mk(`M ${x1} ${y1} L ${x2} ${y2}`);
-    } else {
-      // 跨行但非折返：正交折线，避开节点
-      const mid = x1 + Math.max(28, (x2 - x1) / 2);
-      mk(`M ${x1} ${y1} L ${mid} ${y1} L ${mid} ${y2} L ${x2} ${y2}`);
-    }
+    const p = document.createElementNS('http://www.w3.org/2000/svg','path');
+    p.setAttribute('d', linkPath(x1, y1, x2, y2, l.crossLane));
+    p.setAttribute('fill','none');
+    p.setAttribute('stroke', col);
+    p.setAttribute('stroke-width', l.crossLane ? '2' : '2.2');
+    p.setAttribute('opacity', l.crossLane ? '0.6' : '0.9');
+    p.setAttribute('stroke-linecap','round');
+    p.setAttribute('stroke-linejoin','round');
+    if (l.crossLane) p.setAttribute('stroke-dasharray','6 5');
+    svg.appendChild(p);
   }
 }
+let graphPos = {};
 
 /* ================= 预览 ================= */
 function pvImage(png, caption) {
@@ -1023,6 +1221,7 @@ function pickFramework(v, noRun) {
   // 换框架 = 换主体: 上一框架的暂存结构必须作废, 否则全景/训练会串味
   if (ACTIVE_FW && ACTIVE_FW !== v) {
     staged = {enc:null, dec:null};
+    nodeLayout = {}; openNodes = {};   // 换框架: 旧节点位置/展开状态作废
     renderStageBar();
     panoramaOn = false;
     document.body.classList.remove('pano-mode');
@@ -1057,10 +1256,11 @@ async function loadComponents() {
 }
 
 function segCardHTML(fw, part, seg) {
-  const tip = `${seg.label}\n${seg.types}\n${seg.layers}`;
-  return `<div class="seg-card" title="${esc(tip)}">
+  const tip = `${seg.label}\n${seg.types}\n${seg.layers}\n\n拖到画布 或 点＋加入组装台`;
+  const payload = esc(JSON.stringify({fw, part, key:seg.key}));
+  return `<div class="seg-card" draggable="true" data-seg="${payload}" title="${esc(tip)}">
     <button onclick="addSeg('${esc(fw)}','${esc(part)}','${esc(seg.key)}')">＋</button>
-    <div class="t">${esc(seg.label)}</div>
+    <div class="t">${esc(seg.label)} <span style="font-size:9px;color:#6b7382">⋮⋮</span></div>
     <div class="d">${esc(seg.types)}</div>
   </div>`;
 }
@@ -1216,6 +1416,7 @@ function benchInvalidate() {          // 模式/消息长/尺寸一改, 已构�
 }
 function benchClear() {
   benchSegs = []; benchSide = {}; benchVer++; blocksSpec = null;
+  nodeLayout = {}; openNodes = {};
   renderBenchStrip(); drawBlocks({});
 }
 
@@ -1320,15 +1521,28 @@ function drawBlocks(thumbs) {
     const rowY = (cat==='message') ? msgRowY : mainRowY;
     const outLabel = m.type==='residual_add' ? 'wm(x+cover)'
       : (m.type==='bit_head' ? 'logits' : 'out');
+    // 详情: 参数 JSON 可编辑 + 换积木/删除; 默认收起, 点节点展开
+    const params = m.params || {};
+    const detailHtml = `
+      ${t ? `<div class="preview" style="margin:0 0 6px">${pvThumb(t)}</div>` : ''}
+      <div class="kv"><b>输入</b> ${esc(frm.join(' + '))}　<b>输出</b> ${esc(outLabel)}</div>
+      <div class="kv"><b>层组成</b> ${esc(md.layers || '—')}</div>
+      <div class="kv"><b>参数</b> (JSON)</div>
+      <textarea rows="3" data-param-of="${esc(m.id)}">${esc(JSON.stringify(params))}</textarea>
+      <div class="row" style="margin:5px 0 0">
+        <button onclick="quickApplyParam('${esc(m.id)}')">套用参数</button>
+        <button onclick="openEdit('${esc(m.id)}')">详细编辑</button>
+        <button class="danger" onclick="deleteNode('${esc(m.id)}')">删除</button>
+      </div>`;
     g.nodes.push({
-      id:m.id, x:colX(i), y:rowY, title:`${m.id} · ${m.type}`,
-      tint: outType, dot: CAT_COLOR[cat],
+      id:m.id, x:colX(i), y:rowY, title:m.type,
+      zh: MODULE_ZH[m.type] || cat,
+      tint: outType, dot: CAT_COLOR[cat], editable: true,
       badge:(t&&t.shape)?JSON.stringify(t.shape).replace(/[\",]/g,''):'',
       inputs: ins,
       outputs:[{name:outLabel, type: outType}],
-      preview: t ? pvThumb(t) : '',
-      caption: md.layers,
-      onclick: () => openEdit(m.id),
+      preview: '', caption: '',
+      detailHtml,
     });
     fromIds.forEach((f,k) => g.links.push({from:[f,0], to:[m.id,k],
       type: ins[k].type}));
@@ -1602,13 +1816,19 @@ function openEdit(mid) {
     <div class="caption">${(MODULES[m.type]||{}).layers||''}</div>`;
 }
 
+function setEditStatus(msg, cls) {
+  // editStatus 只在「节点编辑」侧栏存在; 从节点详情直接改参时它可能不存在
+  const el = $('editStatus');
+  if (el) { el.textContent = msg; el.className = 'status ' + (cls || ''); }
+  const st = $('blockStatus');
+  if (st && (!el || cls !== 'ok')) { st.textContent = msg; st.className = 'status ' + (cls || ''); }
+}
 async function commitSwap(patch, okMsg) {
   const ver = benchVer;
   const r = await api('/api/swap', {spec: blocksSpec, patch});
-  if (!r.ok) { $('editStatus').textContent = r.error; $('editStatus').className='status err'; return false; }
+  if (!r.ok) { setEditStatus(r.error, 'err'); return false; }
   if (ver !== benchVer) {          // 请求在途时台子被改过 → 丢弃, 免覆盖新状态
-    $('editStatus').textContent = '组装台已变更, 本次补丁丢弃, 请重试';
-    $('editStatus').className = 'status err';
+    setEditStatus('组装台已变更, 本次补丁丢弃, 请重试', 'err');
     return false;
   }
   benchVer++; benchSide = {};      // 结构变了: 在途构建作废, 缓存重写
@@ -1618,9 +1838,62 @@ async function commitSwap(patch, okMsg) {
   benchSideVer = benchVer;        // 标记缓存对应的台子版本
   staged[_side] = JSON.parse(JSON.stringify(r.spec));
   if (panoramaOn) showPanorama(); else drawBlocks({});
-  $('editStatus').textContent = okMsg;
-  $('editStatus').className = 'status ok';
+  setEditStatus(okMsg, 'ok');
   return true;
+}
+
+async function quickApplyParam(mid) {
+  const ta = document.querySelector(`textarea[data-param-of="${CSS.escape(mid)}"]`);
+  if (!ta) return;
+  let params;
+  try { params = JSON.parse(ta.value || '{}'); }
+  catch (e) { showError('参数 JSON 解析失败: ' + e.message); return; }
+  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+    showError('参数须为 JSON 对象'); return;
+  }
+  const st = $('blockStatus'); st.textContent = '套用参数中...'; st.className = 'status';
+  const ok = await commitSwap([{id:mid, params}], `✓ 已套用 ${mid} 参数`);
+  if (!ok) { st.textContent = '套用失败'; st.className = 'status err'; }
+}
+
+// 一键美化: 按拓扑分层重排节点 (输入列 + 每模块一列), 清掉手工位置
+function autoLayout() {
+  if (view !== 'blocks' || !blocksSpec) {
+    const st = $('blockStatus');
+    if (st) { st.textContent = '先构建结构再美化'; st.className = 'status err'; }
+    return;
+  }
+  logAction('美化布局', blocksSpec.modules.length + ' 模块');
+  graph.lanes = [];
+  graph.labels = [];
+  const GAP_X = 250, GAP_Y = 210;
+  const X0 = 40, Y0 = 60;
+  // 输入节点竖排
+  const inputs = Object.keys(blocksSpec.input);
+  inputs.forEach((name, i) => {
+    nodeLayout['in_'+name] = {x:X0, y:Y0 + i*GAP_Y};
+  });
+  // 模块: 按依赖深度分列 (from 指向的模块深度+1), 同层竖排
+  const depth = {};
+  const modIds = blocksSpec.modules.map(m => m.id);
+  blocksSpec.modules.forEach(m => {
+    const src = (m.from || []).filter(f => modIds.includes(f));
+    depth[m.id] = src.length ? Math.max(...src.map(f => depth[f] || 0)) + 1 : 0;
+  });
+  const byDepth = {};
+  blocksSpec.modules.forEach(m => {
+    const d = depth[m.id]; (byDepth[d] = byDepth[d] || []).push(m.id);
+  });
+  Object.keys(byDepth).forEach(d => {
+    byDepth[d].forEach((id, i) => {
+      nodeLayout[id] = {x:X0 + 300 + (+d)*GAP_X, y:Y0 + i*GAP_Y};
+    });
+  });
+  // 输入节点位置随模块深度调整: 让第一列模块与输入对齐
+  graph.labels = [];
+  drawBlocks({});
+  const st = $('blockStatus');
+  if (st) { st.textContent = `✓ 已美化布局 · ${Object.keys(byDepth).length} 层`; st.className = 'status ok'; }
 }
 
 async function applyEdit() {
@@ -2749,10 +3022,51 @@ function loadAgentSpec() {
   fillLayerSelect($('panoLayer'), true);      // 整体链路的噪声层下拉
   if ($('panoLayer')) $('panoLayer').value = 'none';
   renderStageBar();
+  initDragDrop();              // 组件库拖放 + 画布连线
   await refreshCustom();
   openStart();                 // 首屏先选框架, 不等组件库 (组件库构建 10 张网很慢)
   loadComponents().then(() => renderPalette()).catch(() => {});
 })();
+
+/* 组件库 → 画布拖放: 拖段进来即加到组装台并自动构建 */
+function initDragDrop() {
+  const canvas = $('canvas'), wrap = $('wrap');
+  if (!canvas) return;
+  document.addEventListener('dragstart', e => {
+    const card = e.target.closest && e.target.closest('.seg-card[draggable]');
+    if (!card || !card.dataset.seg) return;
+    e.dataTransfer.setData('application/x-wmflow-seg', card.dataset.seg);
+    e.dataTransfer.effectAllowed = 'copy';
+    card.classList.add('drop-ok');
+  });
+  document.addEventListener('dragend', e => {
+    const card = e.target.closest && e.target.closest('.seg-card');
+    if (card) card.classList.remove('drop-ok');
+    canvas.classList.remove('drop-target');
+  });
+  canvas.addEventListener('dragover', e => {
+    if (view !== 'blocks' || document.body.classList.contains('start-mode')) return;
+    if (![...e.dataTransfer.types].includes('application/x-wmflow-seg')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    canvas.classList.add('drop-target');
+  });
+  canvas.addEventListener('dragleave', e => {
+    if (e.target === canvas) canvas.classList.remove('drop-target');
+  });
+  canvas.addEventListener('drop', e => {
+    canvas.classList.remove('drop-target');
+    if (view !== 'blocks') return;
+    const raw = e.dataTransfer.getData('application/x-wmflow-seg');
+    if (!raw) return;
+    e.preventDefault();
+    let seg;
+    try { seg = JSON.parse(raw); } catch (_) { return; }
+    logAction('拖入组件', `${seg.fw}/${seg.part}/${seg.key}`);
+    addSeg(seg.fw, seg.part, seg.key);
+    buildBench();              // 拖进来即构建, 省一次点击
+  });
+}
 </script>
 <div class="overlay" id="dlg" style="display:none">
   <div class="dialog">

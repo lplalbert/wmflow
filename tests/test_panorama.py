@@ -77,9 +77,35 @@ def test_pano_mode_ui_wiring():
     print("[ok] pano-mode ui wiring")
 
 
+def test_drag_editor_ui_wiring():
+    """拖拽式积木编辑器接线: 组件拖放 / 节点拖动 / 端口改数据流 / 美化 / 精简节点。"""
+    import pathlib
+    html = (pathlib.Path(__file__).resolve().parent.parent
+            / "wmflow" / "webui_index.html").read_text(encoding="utf-8")
+    check('class="seg-card" draggable="true"' in html or
+          'draggable="true" data-seg' in html, "组件卡片未标 draggable")
+    check("application/x-wmflow-seg" in html, "拖放 dataTransfer 类型缺失")
+    check("function initDragDrop()" in html and "addEventListener('drop'" in html,
+          "画布拖放监听未接线")
+    check("function attachNodeDrag" in html and "setPointerCapture" in html,
+          "节点拖动未接线")
+    check("function startWire" in html and "rewireByDrag" in html,
+          "端口拖线改数据流未接线")
+    check("{op:'rewire', id:conn.to, from:newFrom}" in html,
+          "拖线未走 rewire 补丁 (后端自动重适配)")
+    check("function autoLayout()" in html and "onclick=\"autoLayout()\"" in html,
+          "美化布局按钮/实现缺失")
+    check("MODULE_ZH" in html and "n.zh" in html and "detailHtml" in html,
+          "精简节点(英文名+中文释义+折叠详情)缺失")
+    check("function setEditStatus" in html,
+          "节点详情改参时 editStatus 空引用未防护 (曾致 JS 报错)")
+    print("[ok] drag editor ui wiring")
+
+
 if __name__ == "__main__":
     test_neural_panorama()
     test_classic_panorama()
     test_staged_spec_panorama()
     test_pano_mode_ui_wiring()
+    test_drag_editor_ui_wiring()
     print("ALL PANORAMA TESTS PASSED")

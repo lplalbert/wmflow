@@ -373,6 +373,19 @@ python tests/test_smoke.py && python tests/test_netspec.py && python tests/test_
     候选路径；② `scan_dataset` 对每个子目录完整 `os.walk`，几十万文件的网络盘上
     要 11 秒 → 目录浏览改用 `_quick_count`（顶层+一层、cap 2000），训练读取仍走
     `load_dataset` 完整递归。前端目录树改单击选中/双击进入 + 快捷根按钮 + 量级提示。
+53. **数据集默认路径软链**：8GPU(222.20.98.60) 上 `/mnt/xsj2023/Datasets` 不存在，
+    数据实际在 `/data/xsj/dataset`。已 `sudo ln -s` 建软链让默认路径生效；`op_fs`
+    校验走 `realpath` 防越界，但浏览保留用户输入的路径写法（否则子目录会显示
+    成 `/data/xsj/dataset/...` 与默认根不一致）。4GPU WebUI 已按用户要求停掉。
+54. **拖拽式积木编辑器**：用户嫌组件库点＋太繁。改：① 组件卡片 `draggable`，
+    拖到画布 `drop` 即 `addSeg`+`buildBench`；② 节点 `pointerdown` 拖动、
+    `nodeLayout[id]` 记位置；③ 输出端口拖到输入端口 → `commitSwap([{op:'rewire',
+    id, from}])` 改数据流向（后端自动重适配+build 兜底）；④「✨ 美化布局」
+    按依赖深度分层重排；⑤ 节点默认只显 `m.type` + `MODULE_ZH[type]` 中文短释义，
+    参数/追踪图收进折叠详情，点节点展开。坑：`commitSwap` 原来假设 `editStatus`
+    必在（只在「节点编辑」侧栏有），从节点详情改参会 null 引用 → 抽 `setEditStatus`
+    加空值防护。回归 `test_panorama.py::test_drag_editor_ui_wiring` + Playwright 实测
+    13 项全过（拖放/拖动/拖线/美化/详情/JS 错误 0）。
 
 ## 6. 未完成 / 下一步（按优先级候选）
 
