@@ -352,6 +352,14 @@ python tests/test_smoke.py && python tests/test_netspec.py && python tests/test_
     `docs/official_weights.md`，其中 VideoSeal/TrustMark 是 MIT，UDH/SepMark 仅学术用途；
     RivaGAN/HiDDeN 官方仓库没有直接可用的权重。wmflow 的「权重」下拉只列 `runs/`
     下本项目自己训的 ckpt，结构快照不匹配就拒载，别拿官方权重往里塞。
+49. **全景模式必须收起「单侧编辑」控件**：选框架后默认进全景（enc+噪声+dec 一张图），
+    组装台本来就是空的；若控制栏仍露出「🔧 构建校验 / 逐积木追踪 / 暂存」等按钮，
+    用户点了必报「构建失败: 组装台是空的」，日志里表现为「载入整套→整体链路→
+    assemble segments=[]→构建失败」的死循环（非后端故障，后端 error=0）。
+    修法：`#ctrl-blocks` 里单侧控件加 `.bench-only`，`showPanorama()` 成功给
+    `body` 加 `.pano-mode`（CSS 隐藏 `.bench-only` 与 `#benchStrip`），
+    `backToBench()` / 换框架时移除；点全景节点进编辑仍可用。回归见
+    `test_panorama.py::test_pano_mode_ui_wiring`，两台服务器 Playwright 实测 PASS。
 
 ## 6. 未完成 / 下一步（按优先级候选）
 
