@@ -139,6 +139,10 @@
   body.start-mode .side,
   body.start-mode .bench-strip,
   body.start-mode .legend { display:none !important; }
+  /* 全景模式：只留整链相关控件，隐藏单侧编辑专属按钮。
+     全景下组装台本就是空的，露出「构建校验」只会让人误点后报「组装台是空的」。 */
+  body.pano-mode #ctrl-blocks .bench-only,
+  body.pano-mode #benchStrip { display:none !important; }
   .startup { position:absolute; inset:0; z-index:40; overflow-y:auto;
       background:radial-gradient(circle at 50% 0%, #1b2231 0%, var(--bg) 62%); }
   .startup-inner { max-width:1080px; margin:0 auto; padding:38px 28px 60px; }
@@ -288,29 +292,30 @@
 
 <!-- ============ 积木链控制 ============ -->
 <div class="ctrl" id="ctrl-blocks" style="display:none">
-  <label>模式 <select id="benchMode" onchange="benchInvalidate()">
-    <option value="encoder">encoder (image+msg → 水印图)</option>
-    <option value="decoder">decoder (image → logits)</option>
-  </select></label>
-  <label>msg_len <input id="benchMsgLen" type="number" value="30" style="width:60px" onchange="benchInvalidate()" oninput="benchInvalidate()"></label>
-  <label>size <input id="benchSize" type="number" value="128" step="32" style="width:64px" onchange="benchInvalidate()" oninput="benchInvalidate()"></label>
   <button class="primary" onclick="showPanorama()">🔗 整体链路</button>
   <button id="panoBack" onclick="backToBench()" style="display:none">↩ 单侧编辑</button>
   <button id="panoZoomBtn" onclick="togglePanoZoom()" style="display:none">⤢ 适应窗口</button>
   <label id="panoLayerWrap">噪声层 <select id="panoLayer" onchange="panoramaOn && showPanorama()">
     <option value="none">none</option></select></label>
-  <button onclick="buildBench()">🔧 构建校验</button>
-  <button onclick="runTrace()">▶ 逐积木追踪</button>
-  <button onclick="benchClear()">清空组装台</button>
-  <button onclick="openSaveRecipe()">💾 存为配方</button>
-  <button onclick="stageSide('enc')">📌 暂存 enc</button>
-  <button onclick="stageSide('dec')">📌 暂存 dec</button>
-  <span style="width:12px"></span>
-  <button onclick="benchPipe('enc')">▶ 作为 enc 跑流水线</button>
-  <button onclick="benchPipe('dec')">▶ 作为 dec 跑流水线</button>
-  <button onclick="benchTrain()">▶ 用暂存结构训练</button>
+  <span class="bench-only" style="width:12px"></span>
+  <label class="bench-only">模式 <select id="benchMode" onchange="benchInvalidate()">
+    <option value="encoder">encoder (image+msg → 水印图)</option>
+    <option value="decoder">decoder (image → logits)</option>
+  </select></label>
+  <label class="bench-only">msg_len <input id="benchMsgLen" type="number" value="30" style="width:60px" onchange="benchInvalidate()" oninput="benchInvalidate()"></label>
+  <label class="bench-only">size <input id="benchSize" type="number" value="128" step="32" style="width:64px" onchange="benchInvalidate()" oninput="benchInvalidate()"></label>
+  <button class="bench-only" onclick="buildBench()">🔧 构建校验</button>
+  <button class="bench-only" onclick="runTrace()">▶ 逐积木追踪</button>
+  <button class="bench-only" onclick="benchClear()">清空组装台</button>
+  <button class="bench-only" onclick="openSaveRecipe()">💾 存为配方</button>
+  <button class="bench-only" onclick="stageSide('enc')">📌 暂存 enc</button>
+  <button class="bench-only" onclick="stageSide('dec')">📌 暂存 dec</button>
+  <span class="bench-only" style="width:12px"></span>
+  <button class="bench-only" onclick="benchPipe('enc')">▶ 作为 enc 跑流水线</button>
+  <button class="bench-only" onclick="benchPipe('dec')">▶ 作为 dec 跑流水线</button>
+  <button class="bench-only" onclick="benchTrain()">▶ 用暂存结构训练</button>
   <span id="blockStatus" class="status"></span>
-  <div class="legend" style="margin-left:auto">
+  <div class="legend bench-only" style="margin-left:auto">
     <span><b style="background:#e0a33e"></b>message 消息处理</span>
     <span><b style="background:#3fb96f"></b>fusion 融合/输出</span>
     <span><b style="background:#e05e5e"></b>head 比特头</span>
@@ -932,6 +937,7 @@ function pickFramework(v, noRun) {
     staged = {enc:null, dec:null};
     renderStageBar();
     panoramaOn = false;
+    document.body.classList.remove('pano-mode');
     if ($('panoBack')) $('panoBack').style.display = 'none';
     if ($('panoZoomBtn')) $('panoZoomBtn').style.display = 'none';
   }
@@ -1375,6 +1381,7 @@ async function showPanorama() {
     return;
   }
   panorama = d; panoramaOn = true;
+  document.body.classList.add('pano-mode');   // 全景模式: 收起单侧编辑控件
   $('panoBack').style.display = '';
   $('panoZoomBtn').style.display = '';
   drawPanorama(d);
@@ -1386,6 +1393,7 @@ async function showPanorama() {
 }
 function backToBench() {
   panoramaOn = false;
+  document.body.classList.remove('pano-mode');   // 回到单侧编辑: 露出完整控件
   panoZoom = 1;
   $('canvas').style.transform = '';
   $('panoBack').style.display = 'none';

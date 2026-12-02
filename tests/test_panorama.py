@@ -55,8 +55,26 @@ def test_staged_spec_panorama():
     print("[ok] staged spec panorama")
 
 
+def test_pano_mode_ui_wiring():
+    """全景模式与单侧编辑控件必须互斥，否则全景下误点「构建校验」会报
+    「组装台是空的」(用户踩过，见 ~/.wmflow_ui_log.jsonl 的死循环)。"""
+    import pathlib
+    html = (pathlib.Path(__file__).resolve().parent.parent
+            / "wmflow" / "webui_index.html").read_text(encoding="utf-8")
+    check("body.pano-mode #ctrl-blocks .bench-only" in html,
+          "缺 pano-mode 隐藏单侧控件的 CSS")
+    check("class=\"bench-only\" onclick=\"buildBench()\"" in html,
+          "构建校验按钮未标 bench-only，全景下会露出")
+    check("classList.add('pano-mode')" in html, "showPanorama 未开启 pano-mode")
+    # 全景成功路径与回退路径都要能关掉 pano-mode
+    check(html.count("classList.remove('pano-mode')") >= 2,
+          "关闭 pano-mode 的路径不足（应含换框架 + backToBench）")
+    print("[ok] pano-mode ui wiring")
+
+
 if __name__ == "__main__":
     test_neural_panorama()
     test_classic_panorama()
     test_staged_spec_panorama()
+    test_pano_mode_ui_wiring()
     print("ALL PANORAMA TESTS PASSED")
