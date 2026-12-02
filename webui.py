@@ -18,7 +18,10 @@ import argparse
 import hmac
 import json
 import os
+import threading
 import time
+import traceback
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -35,6 +38,56 @@ from wmflow.imgutil import png_b64 as _png_b64
 from wmflow.model_zoo import resolve as resolve_model
 
 ROOT = Path(__file__).parent
+
+# ---------------------------------------------------------------- 操作/报错日志
+# 用户操作由前端显式上报; API 异常由服务端自动记录 (含 traceback)。
+# 内存保留最近 500 条供界面轮询, 同时落盘 ~/.wmflow_ui_log.jsonl 便于事后排查。
+UI_LOG_PATH = os.path.join(os.path.expanduser("~"), ".wmflow_ui_log.jsonl")
+UI_LOG_MAX = 500
+_ui_log = deque(maxlen=UI_LOG_MAX)
+_ui_log_lock = threading.Lock()
+_LOGGED_OPS = {"run_demo", "assemble", "trace", "recipe_save", "recipe_import",
+               "module_add", "train_start", "eval_start", "agent", "recipe_delete"}
+
+
+def ui_log(kind: str, name: str, detail: str = "", error: str = "") -> None:
+    rec = {
+        "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "kind": kind,                 # action / api / error / js
+        "name": str(name)[:120],
+        "detail": str(detail)[:400],
+        "error": str(error)[:1200],
+    }
+    with _ui_log_lock:
+        _ui_log.append(rec)
+        try:
+            with open(UI_LOG_PATH, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+
+def op_ui_log(d):
+    n = max(1, min(int(d.get("n", 100)), UI_LOG_MAX))
+    with _ui_log_lock:
+        rows = list(_ui_log)[-n:]
+    return {"ok": True, "logs": rows, "path": UI_LOG_PATH}
+
+
+def op_ui_log_add(d):
+    ui_log(d.get("kind", "action"), d.get("name", ""),
+           d.get("detail", ""), d.get("error", ""))
+    return {"ok": True}
+
+
+def op_ui_log_clear(_d):
+    with _ui_log_lock:
+        _ui_log.clear()
+        try:
+            open(UI_LOG_PATH, "w", encoding="utf-8").close()
+        except OSError:
+            pass
+    return {"ok": True}
 
 
 def read_index_html() -> bytes:
@@ -350,6 +403,15 @@ def op_trace(d):
 _env_roots = os.environ.get("WMFLOW_FS_ROOTS")
 FS_ROOTS = ([r for r in _env_roots.split(os.pathsep) if r] if _env_roots
             else ["/home/lpl2025", "/data", "/mnt", "/root"])
+
+
+def op_defaults(_d):
+    """前端默认值: 数据集根目录优先 /mnt/xsj2023/Datasets, 不在则回退白名单。"""
+    pref = "/mnt/xsj2023/Datasets"
+    exists = os.path.isdir(pref)
+    root = pref if exists else next((r for r in FS_ROOTS if os.path.isdir(r)), "")
+    return {"ok": True, "dataset_root": root, "preferred": pref,
+            "preferred_exists": exists, "fs_roots": FS_ROOTS}
 
 
 def op_fs(d):
@@ -798,7 +860,7 @@ OPS = {
     "modules": op_modules, "recipes": op_recipes, "build": op_build,
     "swap": op_swap, "prompt": op_prompt, "apply_reply": op_apply_reply,
     "forward": op_forward, "run_demo": op_run_demo, "trace": op_trace,
-    "layers": op_layers,
+    "layers": op_layers, "defaults": op_defaults,
     "fs": op_fs, "train_start": op_train_start, "train_status": op_train_status,
     "train_stop": op_train_stop, "runs": op_runs, "runs_list": op_runs_list,
     "eval_start": op_eval_start, "eval_status": op_eval_status,
@@ -809,6 +871,8 @@ OPS = {
     "recipe_export": op_recipe_export, "recipe_import": op_recipe_import,
     "module_list": op_module_list, "module_add": op_module_add,
     "module_delete": op_module_delete, "agent": op_agent,
+    "ui_log": op_ui_log, "ui_log_add": op_ui_log_add,
+    "ui_log_clear": op_ui_log_clear,
 }
 
 
@@ -851,8 +915,12 @@ class Handler(BaseHTTPRequestHandler):
             op = path[len("/api/"):]
             if op in OPS:
                 try:
-                    self._send(200, OPS[op]({}))
+                    result = OPS[op]({})
+                    if op in _LOGGED_OPS:
+                        ui_log("api", op, "GET")
+                    self._send(200, result)
                 except Exception as e:
+                    ui_log("error", op, "GET", traceback.format_exc())
                     self._send(500, {"error": str(e)})
             else:
                 self._send(404, {"error": f"未知接口 {op}"})
@@ -881,8 +949,17 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": f"未知接口 {op}"})
             return
         try:
-            self._send(200, OPS[op](d))
+            result = OPS[op](d)
+            if op in _LOGGED_OPS:
+                # 参数只留摘要, 别把 base64 图片/长 prompt 写进日志
+                brief = {k: (str(v)[:80] if k != "cover_upload" else "<upload>")
+                         for k, v in list(d.items())[:8]}
+                ui_log("api", op, json.dumps(brief, ensure_ascii=False))
+            self._send(200, result)
         except Exception as e:
+            ui_log("error", op, json.dumps(
+                {k: str(v)[:80] for k, v in list(d.items())[:6]},
+                ensure_ascii=False), traceback.format_exc())
             self._send(500, {"error": str(e)})
 
     def log_message(self, fmt, *args):  # 安静点

@@ -245,7 +245,8 @@ def scan_dataset(path: str):
     return out
 
 
-def load_dataset(path: str, n: int, size: int, seed: int, progress=None):
+def load_dataset(path: str, n: int, size: int, seed: int, progress=None,
+                 selection: str = "random"):
     import cv2
     say = progress or (lambda _m: None)
     files = sorted(f for f in glob.glob(os.path.join(path, "*"))
@@ -260,10 +261,13 @@ def load_dataset(path: str, n: int, size: int, seed: int, progress=None):
         raise ValueError(f"目录无图片 (含子目录): {path}")
     rng = np.random.default_rng(seed)
     if n and n < len(files):
-        idx = rng.choice(len(files), n, replace=False)
-        files = sorted(files[i] for i in idx)
+        if str(selection).lower() in ("first", "head", "顺序"):
+            files = files[:n]                 # 按文件名排序取前 n 张, 可复现且便于对比
+        else:
+            idx = rng.choice(len(files), n, replace=False)
+            files = sorted(files[i] for i in idx)
     # 大图/慢盘上这一步可能要几分钟 (DIV2K 单张 ~5MB), 不报进度会像卡死
-    say(f"读取数据集: {len(files)} 张 → {size}² (目录 {path})")
+    say(f"读取数据集: {len(files)} 张 ({selection}) → {size}² (目录 {path})")
     imgs = []
     kept = []
     step = max(1, len(files) // 10)
@@ -409,6 +413,7 @@ def train(config: Dict[str, Any]):
 
     data, files = load_dataset(config["dataset_path"], int(config.get("n_images", 200)),
                                int(config["size"]), int(config.get("seed", 0)),
+                               selection=config.get("dataset_selection", "random"),
                                progress=st.say)
     st.say(f"数据集: {len(files)} 张 (目录 {config['dataset_path']})")
     n = data.shape[0]

@@ -100,7 +100,8 @@ def _load_covers(cfg) -> (np.ndarray, List[str]):
     if dp:
         import cv2
         from .train import load_dataset
-        data, files = load_dataset(dp, n, size, seed)
+        data, files = load_dataset(dp, n, size, seed,
+                                   selection=cfg.get("dataset_selection", "random"))
         return data.astype(np.float32), files
     return synthetic_covers(min(n, MAX_IMAGES), size, seed), \
         [f"synthetic_{i:03d}" for i in range(min(n, MAX_IMAGES))]

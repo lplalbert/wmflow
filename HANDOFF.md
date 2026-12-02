@@ -339,6 +339,19 @@ python tests/test_smoke.py && python tests/test_netspec.py && python tests/test_
     先入列，combo 再从**温和攻击池**补 1–2 种；`dropout/crop_resize` 的重 STE 梯度
     会把编码器推向放大残差（实测 img loss 冲到 0.28 / PSNR 5.7dB 而 BER 仍 0.5），
     要用就显式点名。
+46. **「整段载入」必须同步组装台的模式/消息长/尺寸**：组件段自带固定 msg_len 与 size，
+    若沿用表单里的旧值（例如先把 mode 切成 decoder 再点 encoder 整段载入），
+    组装出来的网络会出现维度错配，前端表现为 `permute(sparse_coo): input.dim()=1
+    is not equal to len(dims)=3` 一类怪错。`loadWhole()` 现在从 `FRAMEWORKS[fw]`
+    取 `msg_len/size` 并强制设置 `benchMode`，已用 Playwright 实测（故意先切错模式
+    再点整段载入，构建通过）。
+47. **启动页不要等组件库**：`/api/components` 会 build 10 张网，耗时数秒；首屏
+    `init()` 只 `await refreshCustom()` 就 `openStart()`，组件库在后台加载完再渲染。
+    否则用户打开页面先看到几秒空白。
+48. **官方权重与 wmflow 权重是两回事**：10 个框架的官方 checkpoint 清单在
+    `docs/official_weights.md`，其中 VideoSeal/TrustMark 是 MIT，UDH/SepMark 仅学术用途；
+    RivaGAN/HiDDeN 官方仓库没有直接可用的权重。wmflow 的「权重」下拉只列 `runs/`
+    下本项目自己训的 ckpt，结构快照不匹配就拒载，别拿官方权重往里塞。
 
 ## 6. 未完成 / 下一步（按优先级候选）
 
