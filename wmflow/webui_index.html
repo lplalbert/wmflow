@@ -2737,8 +2737,12 @@ function loadAgentSpec() {
   LAYERS = (ls && ls.layers) || []; PRESETS = (ls && ls.presets) || {};
   const def = await api('/api/defaults');
   if (def && def.ok && def.dataset_root) {
-    $('dsPath').value = def.dataset_root;      // /mnt/xsj2023/Datasets 优先
+    $('dsPath').value = def.dataset_root;      // 逐台探测命中的数据集根
     $('evDs').value = def.dataset_root;
+    // 目录浏览器的快捷根：合并白名单 + 常见候选，去重只留存在的提示
+    const roots = [...(def.fs_roots || []), ...(def.candidates || [])];
+    window.FS_ROOTS_CACHE = [...new Set(roots)];
+    if ($('fsRoots')) renderFsRoots(null, $('dsPath'), $('fsList'));
   }
   fillLayerSelect($('layer'), true);          // 流水线退化层: 后端全量清单
   if ($('layer').value === 'none') $('layer').value = 'none';
