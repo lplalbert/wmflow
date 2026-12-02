@@ -563,9 +563,9 @@ FS_ROOTS = ([r for r in _env_roots.split(os.pathsep) if r] if _env_roots
 
 
 def op_defaults(_d):
-    """前端默认值: 逐台探测常见数据集根, 命中哪个用哪个。
-    两台服务器挂载不同: A 机没有 /mnt/xsj2023/Datasets，B 机才有；
-    写死单一路径会让 A 机目录浏览器一进来就报「不是目录」。"""
+    """前端默认值: 优先 /mnt/xsj2023/Datasets，逐台探测常见数据集根兜底。
+    8GPU 上该路径已软链到 /data/xsj/dataset；其他机器若没有则回退候选，
+    避免目录浏览器一进来就报「不是目录」。"""
     candidates = [
         "/mnt/xsj2023/Datasets", "/mnt/xsj2023", "/mnt/lpl/datasets",
         "/data/xsj/dataset", "/data/hsj/Datasets", "/data",
@@ -592,8 +592,11 @@ def op_fs(d):
         return {"error": f"路径须在 {FS_ROOTS} 之下"}
     if not os.path.isdir(real):
         return {"error": f"不是目录: {real}"}
-    info = scan_dataset(real)
-    info["parent"] = os.path.dirname(real.rstrip("/")) or "/"
+    # 校验走 realpath（防越界），浏览保留用户输入的路径写法：
+    # 8GPU 上 /mnt/xsj2023/Datasets 是软链，若传 realpath 会让子目录路径
+    # 变成 /data/xsj/dataset/...，与用户选的默认根不一致。
+    info = scan_dataset(path)
+    info["parent"] = os.path.dirname(path.rstrip("/")) or "/"
     return info
 
 
