@@ -35,17 +35,25 @@
   .canvas svg.links { position:absolute; inset:0; width:100%; height:100%;
       pointer-events:none; overflow:visible; }
 
+  /* 泳道分区：淡底色 + 圆角边框，把编码/解码一眼框出来 */
+  .lane { position:absolute; border:1px solid var(--line); border-radius:14px;
+      background:rgba(79,140,255,.045); pointer-events:none; z-index:0; }
+  .lane:nth-of-type(even) { background:rgba(63,185,111,.045); }
+  .lane-title { position:absolute; top:-11px; left:16px; padding:2px 10px;
+      font-size:11px; font-weight:600; letter-spacing:.04em; color:var(--acc);
+      background:var(--bg); border:1px solid var(--line); border-radius:99px; }
   .node { position:absolute; width:252px; background:var(--panel);
           border:1px solid var(--line); border-radius:10px; overflow:hidden;
-          box-shadow:0 4px 18px rgba(0,0,0,.35); }
+          box-shadow:0 4px 18px rgba(0,0,0,.35); z-index:2; }
   /* 整体链路图: 紧凑积木节点 + 分区标签 */
   .node.mini { width:188px; }
-  .node.mini .head { padding:4px 8px; font-size:11px; }
-  .node.mini .body { padding:3px 8px; }
+  .node.mini .head { padding:5px 9px; font-size:11.5px; }
+  .node.mini .body { padding:4px 9px; }
   .node.mini .preview, .node.mini .caption { display:none; }
-  .node.mini .port-row { height:17px; font-size:10px; }
+  .node.mini .port-row { height:18px; font-size:10px; }
+  .canvas svg.links { z-index:1; }
   .lane-label { position:absolute; font-size:11px; font-weight:600;
-      letter-spacing:.06em; color:var(--acc); opacity:.85; pointer-events:none; }
+      letter-spacing:.06em; color:var(--acc); opacity:.85; pointer-events:none; z-index:2; }
   .lane-label small { color:var(--dim); font-weight:400; letter-spacing:0; }
   .node .head { padding:7px 11px; font-size:12.5px; font-weight:600;
                 background:var(--panel2); border-bottom:1px solid var(--line);
@@ -116,7 +124,16 @@
   .dirrow { display:flex; gap:8px; padding:4px 8px; border-radius:6px;
             cursor:pointer; font-size:12px; align-items:center; }
   .dirrow:hover { background:var(--panel2); }
+  .dirrow.sel { background:rgba(79,140,255,.16); outline:1px solid var(--acc); }
   .dirrow .n { margin-left:auto; color:var(--dim); font-family:ui-monospace,monospace; }
+  .fs-roots { display:flex; flex-wrap:wrap; gap:5px; margin:7px 0; }
+  .fs-root { font-size:10.5px; padding:2px 8px; border:1px solid var(--line);
+      border-radius:99px; background:var(--panel2); color:var(--dim); cursor:pointer; }
+  .fs-root:hover { border-color:var(--acc); color:var(--acc); }
+  .fs-list { max-height:230px; overflow-y:auto; border:1px solid var(--line);
+      border-radius:8px; padding:4px 6px; margin-top:6px; background:var(--bg); cursor:pointer; }
+  .fs-head { display:flex; gap:10px; align-items:center; padding:5px 8px 7px;
+      border-bottom:1px solid var(--line); font-size:11.5px; flex-wrap:wrap; }
   .chk { display:inline-flex; gap:4px; align-items:center; font-size:12px;
          margin:2px 8px 2px 0; cursor:pointer; }
   .pbar { height:10px; background:var(--panel2); border-radius:99px; overflow:hidden; }
@@ -347,13 +364,14 @@
     <div class="train-grid" id="trainPanel" style="display:none">
       <div>
         <div class="card">
-          <h3>数据集 (服务器路径)</h3>
+          <h3>数据集 · 点击目录逐级查找</h3>
           <div class="row">
-            <input id="dsPath" style="flex:1" placeholder="/mnt/xsj2023/Datasets">
-            <button onclick="fsScan()">扫描</button>
-            <button onclick="fsUp()">上一级</button>
+            <input id="dsPath" style="flex:1" placeholder="点下方目录，或粘贴服务器路径">
+            <button class="primary" onclick="fsScan()">📁 浏览</button>
+            <button onclick="fsUp()">↑ 上一级</button>
           </div>
-          <div id="fsList"></div>
+          <div id="fsRoots" class="fs-roots"></div>
+          <div id="fsList" class="fs-list"></div>
           <div class="kv-form" style="margin-top:10px">
             <label>图片数量</label><input id="nImages" type="number" value="200" min="2">
             <label>取图方式</label><select id="tSel">
@@ -634,13 +652,30 @@ function authHeaders() {
   const t = TOKEN || sessionStorage.getItem('wmflow_token') || '';
   return t ? {'X-Wmflow-Token': t} : {};
 }
-async function api(path, body) {
+async function api(path, body, timeoutMs) {
   const opt = body
     ? {method:'POST', headers:{'Content-Type':'application/json', ...authHeaders()},
        body: JSON.stringify(body)}
     : {method:'GET', headers:authHeaders()};
-  const r = await fetch(path, opt);
-  return r.json();
+  // 重计算接口（run_demo/panorama/assemble）可能耗时数十秒；给可取消的超时，
+  // 避免前端一直转圈像卡死。默认不设，重接口显式传 timeoutMs。
+  if (!timeoutMs) {
+    const r = await fetch(path, opt);
+    return r.json();
+  }
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  opt.signal = ctl.signal;
+  try {
+    const r = await fetch(path, opt);
+    return await r.json();
+  } catch (e) {
+    if (e.name === 'AbortError')
+      return {ok:false, error:`请求超时 (${Math.round(timeoutMs/1000)}s)，服务器可能仍在计算，请稍后重试或减少图片尺寸`};
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /* ================= 用户操作 / 报错日志 ================= */
@@ -697,9 +732,21 @@ function exportUILog() {
 /* ================= 画布 ================= */
 function renderGraph() {
   const canvas = $('canvas');
-  [...canvas.querySelectorAll('.node,.lane-label')].forEach(n => n.remove());
+  [...canvas.querySelectorAll('.node,.lane-label,.lane')].forEach(n => n.remove());
   const svg = $('links');
   svg.innerHTML = '';
+  // 泳道背景带：把编码器/解码器分区框出来，视觉上一眼分得清
+  for (const ln of (graph.lanes || [])) {
+    const box = document.createElement('div');
+    box.className = 'lane';
+    box.style.left = ln.x+'px'; box.style.top = ln.y+'px';
+    box.style.width = ln.w+'px'; box.style.height = ln.h+'px';
+    const title = document.createElement('div');
+    title.className = 'lane-title';
+    title.textContent = ln.title + (ln.sub ? '  ' + ln.sub : '');
+    box.appendChild(title);
+    canvas.appendChild(box);
+  }
   for (const l of (graph.labels || [])) {
     const d = document.createElement('div');
     d.className = 'lane-label';
@@ -742,19 +789,37 @@ function renderGraph() {
       pos[n.id].outY[i] = n.y + row.offsetTop + row.offsetHeight/2;
     });
   }
+  const canvasW = canvas.offsetWidth || $('canvas').offsetWidth || 2000;
   for (const l of graph.links) {
     const a = pos[l.from[0]], b = pos[l.to[0]];
     if (!a || !b) continue;
     const x1 = a.x + a.w, y1 = a.outY[l.from[1]] ?? a.y+40;
     const x2 = b.x, y2 = b.inY[l.to[1]] ?? b.y+40;
-    const dx = Math.max(60, Math.abs(x2-x1)*0.45);
-    const p = document.createElementNS('http://www.w3.org/2000/svg','path');
-    p.setAttribute('d', `M ${x1} ${y1} C ${x1+dx} ${y1}, ${x2-dx} ${y2}, ${x2} ${y2}`);
-    p.setAttribute('fill','none');
-    p.setAttribute('stroke', TYPE_COLOR[l.type]||'#555');
-    p.setAttribute('stroke-width','2.5');
-    p.setAttribute('opacity','0.85');
-    svg.appendChild(p);
+    const col = TYPE_COLOR[l.type] || '#555';
+    const mk = (d, dash) => {
+      const p = document.createElementNS('http://www.w3.org/2000/svg','path');
+      p.setAttribute('d', d);
+      p.setAttribute('fill','none');
+      p.setAttribute('stroke', col);
+      p.setAttribute('stroke-width', l.crossLane ? '2' : '2.2');
+      p.setAttribute('opacity', l.crossLane ? '0.6' : '0.9');
+      p.setAttribute('stroke-linecap','round');
+      p.setAttribute('stroke-linejoin','round');
+      if (dash) p.setAttribute('stroke-dasharray','6 5');
+      svg.appendChild(p);
+    };
+    if (l.crossLane) {
+      // 折返线：从右侧出发，走画布右缘的竖直通道，再回到下排左侧入口
+      const gutter = Math.max(x1, x2, b.x + b.w) + 44;
+      mk(`M ${x1} ${y1} L ${gutter} ${y1} L ${gutter} ${y2} L ${x2} ${y2}`, true);
+    } else if (Math.abs(y2 - y1) < 8) {
+      // 同一行：直线（最短、最清晰）
+      mk(`M ${x1} ${y1} L ${x2} ${y2}`);
+    } else {
+      // 跨行但非折返：正交折线，避开节点
+      const mid = x1 + Math.max(28, (x2 - x1) / 2);
+      mk(`M ${x1} ${y1} L ${mid} ${y1} L ${mid} ${y2} L ${x2} ${y2}`);
+    }
   }
 }
 
@@ -794,35 +859,35 @@ function pvThumb(t) {
 /* ================= 流水线 ================= */
 function pipeGraph(d) {
   const N = d.nodes;
-  const g = {nodes:[], links:[]};
+  const g = {nodes:[], links:[], lanes:[]};
   // 状态徽标: trained=载入训练权重 / LSB=确定性算法嵌入 / untrained=随机权重仅演示结构
   const st = d.model_status || (d.trained ? 'trained' : 'untrained');
   const badge = st === 'trained' ? 'trained' : (st === 'algorithmic' ? '算法模型' : 'untrained');
-  const col = i => 40 + i*300;
-  g.nodes.push({id:'cover', x:col(0), y:40, title:'Cover 载体输入',
+  const col = i => 60 + i*300;
+  g.nodes.push({id:'cover', x:col(0), y:70, title:'Cover 载体输入',
     tint:'IMAGE', badge:'INPUT',
     outputs:[{name:'image', type:'IMAGE'}], preview:pvImage(N.cover.png)});
-  g.nodes.push({id:'msg', x:col(0), y:360, title:'Message 消息输入',
+  g.nodes.push({id:'msg', x:col(0), y:400, title:'Message 消息输入',
     tint:'MESSAGE', badge:'INPUT',
     outputs:[{name:'bits', type:'MESSAGE'}], preview:pvBits(N.message.bits)});
-  g.nodes.push({id:'embed', x:col(1), y:40, title:'Embed 嵌入',
+  g.nodes.push({id:'embed', x:col(1), y:70, title:'Embed 嵌入',
     tint:'IMAGE', badge,
     inputs:[{name:'cover', type:'IMAGE'},{name:'msg', type:'MESSAGE'}],
     outputs:[{name:'image', type:'IMAGE'}],
     preview:pvImage(N.embedded.png, `PSNR ${N.embedded.psnr} dB vs 载体`)});
-  g.nodes.push({id:'atk', x:col(2), y:40, title:'Attack 攻击链',
+  g.nodes.push({id:'atk', x:col(2), y:70, title:'Attack 攻击链',
     tint:'IMAGE',
     inputs:[{name:'image', type:'IMAGE'}],
     outputs:[{name:'image', type:'IMAGE'}],
     preview:pvImage(N.attacked.png, `PSNR ${N.attacked.psnr} dB`),
     caption: Object.keys(d.attack_params||{}).length
       ? JSON.stringify(d.attack_params) : 'layer=none, preset=none'});
-  g.nodes.push({id:'dec', x:col(3), y:40, title:'Decode 提取',
+  g.nodes.push({id:'dec', x:col(3), y:70, title:'Decode 提取',
     tint:'MESSAGE', badge,
     inputs:[{name:'image', type:'IMAGE'}],
     outputs:[{name:'bits', type:'MESSAGE'}],
     preview:pvBits(N.decoded.bits, N.decoded.ref)});
-  g.nodes.push({id:'met', x:col(4), y:40, title:'Metrics 度量',
+  g.nodes.push({id:'met', x:col(4), y:70, title:'Metrics 度量',
     tint:'METRICS',
     inputs:[{name:'ref', type:'MESSAGE'},{name:'dec', type:'MESSAGE'}],
     outputs:[{name:'metrics', type:'METRICS'}],
@@ -835,45 +900,68 @@ function pipeGraph(d) {
     {from:['msg',0], to:['met',0], type:'MESSAGE'},
     {from:['dec',0], to:['met',1], type:'MESSAGE'},
   ];
+  g.lanes = [
+    {x:24, y:36, w:col(4)+252-24, h:400,
+     title:'水印流水线 · PIPELINE', sub:'载体+消息 → 嵌入 → 攻击 → 提取 → 度量'},
+  ];
   return g;
 }
 
+let demoBusy = false;
 async function runDemo() {
-  logAction('运行流水线', $('fw').value + (mixSpec ? ' (混搭)' : ''));
-  $('pipeStatus').textContent = '服务器运行中...';
-  $('pipeStatus').className = 'status';
-  let cover_upload = null;
-  const f = $('cover').files[0];
-  if (f) cover_upload = await new Promise(res => {
-    const r = new FileReader();
-    r.onload = () => res(r.result); r.readAsDataURL(f);
-  });
-  const fwv = $('fw').value;
-  const isCustom = fwv.startsWith('custom:');
-  const d = await api('/api/run_demo', {
-    framework: isCustom ? 'custom' : fwv, custom_recipe: isCustom ? fwv.slice(7) : null,
-    layer: $('layer').value,
-    preset: $('preset').value, strength: +$('strength').value,
-    seed: +$('seed').value, cover_upload,
-    ckpt_path: $('ckpt').value || null,
-    enc_spec: mixSpec ? mixSpec.enc : null,
-    dec_spec: mixSpec ? mixSpec.dec : null });
-  if (!d.ok) {
-    logAction('流水线失败', d.error);
-    showError(d.error || '流水线失败');
-    $('pipeStatus').textContent = d.error || '失败';
-    $('pipeStatus').className = 'status err'; return;
+  if (demoBusy) {
+    $('pipeStatus').textContent = '上一次仍在运行，请稍候…';
+    $('pipeStatus').className = 'status';
+    return;
   }
-  graph = pipeGraph(d);
-  renderGraph();
-  const mst = d.model_status || (d.trained ? 'trained' : 'untrained');
-  $('pipeStatus').innerHTML = `✓ 完成 · BER <b>${d.nodes.metrics.ber}</b>` +
-    (mst === 'trained' ? ' · <b>已训练权重</b>' : '') +
-    (mixSpec ? ` · <b>${mixSpec.label}</b> (混搭)` : '') +
-    (isCustom ? ` · <b>${esc(fwv.slice(7))}</b> (我的配方)` : '') +
-    (d.structure_note ? ` · <span style="color:var(--warn)">${esc(d.structure_note)}</span>` : '') +
-    (mst === 'untrained' ? ' · <span style="color:var(--warn)">结构演示 (随机权重)</span>' : '');
-  $('pipeStatus').className = 'status ok';
+  demoBusy = true;
+  logAction('运行流水线', $('fw').value + (mixSpec ? ' (混搭)' : ''));
+  const t0 = Date.now();
+  $('pipeStatus').textContent = '服务器计算中 (首次约需数秒)…';
+  $('pipeStatus').className = 'status';
+  const btn = document.querySelector('#ctrl-pipe button.primary');
+  if (btn) { btn.disabled = true; btn.dataset.orig = btn.textContent; btn.textContent = '⏳ 计算中…'; }
+  let cover_upload = null;
+  try {
+    const f = $('cover').files[0];
+    if (f) cover_upload = await new Promise(res => {
+      const r = new FileReader();
+      r.onload = () => res(r.result); r.readAsDataURL(f);
+    });
+    const fwv = $('fw').value;
+    const isCustom = fwv.startsWith('custom:');
+    const d = await api('/api/run_demo', {
+      framework: isCustom ? 'custom' : fwv, custom_recipe: isCustom ? fwv.slice(7) : null,
+      layer: $('layer').value,
+      preset: $('preset').value, strength: +$('strength').value,
+      seed: +$('seed').value, cover_upload,
+      ckpt_path: $('ckpt').value || null,
+      enc_spec: mixSpec ? mixSpec.enc : null,
+      dec_spec: mixSpec ? mixSpec.dec : null }, 120000);
+    if (!d.ok) {
+      logAction('流水线失败', d.error);
+      showError(d.error || '流水线失败');
+      $('pipeStatus').textContent = d.error || '失败';
+      $('pipeStatus').className = 'status err'; return;
+    }
+    graph = pipeGraph(d);
+    renderGraph();
+    const mst = d.model_status || (d.trained ? 'trained' : 'untrained');
+    const dt = ((Date.now()-t0)/1000).toFixed(1);
+    $('pipeStatus').innerHTML = `✓ 完成 ${dt}s · BER <b>${d.nodes.metrics.ber}</b>` +
+      (mst === 'trained' ? ' · <b>已训练权重</b>' : '') +
+      (mixSpec ? ` · <b>${mixSpec.label}</b> (混搭)` : '') +
+      (isCustom ? ` · <b>${esc(fwv.slice(7))}</b> (我的配方)` : '') +
+      (d.structure_note ? ` · <span style="color:var(--warn)">${esc(d.structure_note)}</span>` : '') +
+      (mst === 'untrained' ? ' · <span style="color:var(--warn)">结构演示 (随机权重)</span>' : '');
+    $('pipeStatus').className = 'status ok';
+  } catch (e) {
+    $('pipeStatus').textContent = '流水线异常: ' + e.message;
+    $('pipeStatus').className = 'status err';
+  } finally {
+    demoBusy = false;
+    if (btn) { btn.disabled = false; btn.textContent = btn.dataset.orig || '▶ 运行流水线'; }
+  }
 }
 
 async function refreshRuns() {
@@ -1277,107 +1365,138 @@ function panoId(side, id) {
   return side + '_' + id;
 }
 
+/* 全景布局：蛇形两行 + 泳道分区。
+   上排 cover/message → 编码模块 → embedded → 噪声层（左→右）；
+   下排 attacked → 解码模块 → 提取比特（左→右）。
+   噪声层到 attacked 的折返走画布最右侧的竖直通道，不横穿任何节点。
+   关键修复：from 缺省表示「接上一模块」，不是「接 cover」——
+   旧版把每个 from=None 的模块都连到 cover，画出一大把扇形乱线。 */
 function drawPanorama(p) {
-  const g = {nodes:[], links:[], labels:[]};
-  const STEP = 214, X0 = 300, ROW_E = 100, ROW_D = 510;
-  const chain = (side, spec, thumbs, y) => {
-    if (!spec) return {x: X0, last: null};
+  const g = {nodes:[], links:[], lanes:[]};
+  const NW = 188, STEP = 214;         // mini 节点宽 + 间距
+  const X0 = 300, Y_TOP = 118, Y_BOT = 470;
+  const CARD_W = 252;
+  const cap = (id, title, node, x, y, mini) =>
+    g.nodes.push({id, x, y, title, ...node, mini: !!mini});
+
+  // ---- 编码链（上排，左→右）----
+  const encSpec = p.enc.spec;
+  const encN = encSpec ? encSpec.modules.length : 0;
+  const chain = (side, spec, thumbs, y, firstIn) => {
+    if (!spec) return {first:null, last:null, x:X0};
     const sid = side === 'encoder' ? 'e' : 'd';
-    const isEnc = side === 'encoder';
+    let prev = firstIn;               // 链式：缺省 from 接前驱
     spec.modules.forEach((m, i) => {
       const md = MODULES[m.type] || {layers:'', category:'basic'};
       const cat = md.category || 'basic';
       const outType = m.type === 'bit_head' ? 'MESSAGE'
         : (m.type === 'residual_add' || m.type === 'residual_out') ? 'IMAGE' : 'TENSOR';
-      const frm = (m.from && m.from.length) ? m.from : ['image'];
+      const id = panoId(sid, m.id);
+      const explicit = (m.from && m.from.length) ? m.from : null;
+      const frm = explicit || (prev ? [prev.src] : []);
       const ins = frm.map((f, k) => ({
         name: f, type: f === 'message' ? 'MESSAGE'
           : (f === 'image' ? 'IMAGE' : 'TENSOR')}));
       const t = thumbs[m.id];
-      g.nodes.push({
-        id: panoId(sid, m.id), x: X0 + i * STEP, y, mini: true,
-        title: m.id + ' · ' + m.type, tint: outType, dot: CAT_COLOR[cat] || CAT_COLOR.basic,
+      g.nodes.push({id, x: X0 + i * STEP, y, mini: true,
+        title: m.id + ' · ' + m.type, tint: outType,
+        dot: CAT_COLOR[cat] || CAT_COLOR.basic,
         badge: (t && t.shape) ? JSON.stringify(t.shape).replace(/[",]/g, '') : '',
         inputs: ins, outputs: [{name: outType === 'MESSAGE' ? 'logits' : 'out', type: outType}],
-        onclick: () => editFromPanorama(m.id, side),
-      });
+        onclick: () => editFromPanorama(m.id, side)});
       frm.forEach((f, k) => g.links.push({
-        from: [panoId(sid, f), 0], to: [panoId(sid, m.id), k], type: ins[k].type}));
+        from: [f.startsWith(sid + '_') || f === 'p_cover' || f === 'p_msg'
+                 ? f : panoId(sid, f), 0],
+        to: [id, k], type: ins[k].type}));
+      prev = {src: id};
     });
-    return {x: X0 + spec.modules.length * STEP,
-            last: spec.modules.length ? panoId(sid, spec.modules[spec.modules.length - 1].id) : null};
+    return {first: spec.modules.length ? panoId(sid, spec.modules[0].id) : null,
+            last: prev ? prev.src : null,
+            x: X0 + spec.modules.length * STEP};
   };
 
   const n = p.nodes;
-  const cap = (id, title, node, x, y, mini) => {
-    g.nodes.push({id, x, y, title, ...node, mini: !!mini});
-  };
   cap('p_cover', '载体 cover', {
     kind: 'image', tint: 'IMAGE', outputs: [{name: 'image', type: 'IMAGE'}],
-    preview: pvImage(n.cover.png), badge: p.size + '²'}, 30, ROW_E, false);
+    preview: pvImage(n.cover.png), badge: p.size + '²'}, 30, Y_TOP, false);
   cap('p_msg', '消息 message', {
     tint: 'MESSAGE', outputs: [{name: 'message', type: 'MESSAGE'}],
-    preview: pvBits(n.message.bits), badge: p.msg_len + 'bit'}, 30, ROW_E + 210, false);
+    preview: pvBits(n.message.bits), badge: p.msg_len + 'bit'}, 30, Y_TOP + 214, false);
 
-  const e = chain('encoder', p.enc.spec, p.enc.thumbs, ROW_E);
-  if (e.last) g.links.push({from: [e.last, 0], to: ['p_emb', 0], type: 'IMAGE'});
+  // 编码链首块：msg_map 接 message，其余首块接 cover；后续全走链式
+  const eFirst = encSpec && encSpec.modules[0];
+  const eFirstSrc = eFirst && eFirst.type === 'msg_map' ? 'p_msg' : 'p_cover';
+  const e = chain('encoder', encSpec, p.enc.thumbs, Y_TOP, {src: eFirstSrc});
   const embX = e.x + 26;
   cap('p_emb', '水印图 embedded', {
     tint: 'IMAGE', inputs: [{name: 'image', type: 'IMAGE'}],
     outputs: [{name: 'image', type: 'IMAGE'}], preview: pvImage(n.embedded.png),
-    badge: n.embedded.psnr + ' dB'}, embX, ROW_E, false);
+    badge: n.embedded.psnr + ' dB'}, embX, Y_TOP, false);
+  if (e.last) g.links.push({from: [e.last, 0], to: ['p_emb', 0], type: 'IMAGE'});
 
-  const atkX = embX + 290;
+  const atkX = embX + CARD_W + 40;
   cap('p_attack', p.algorithmic ? '攻击层 (跳过积木)' : '噪声层 ' + p.layer, {
     tint: 'IMAGE', dot: CAT_COLOR.util,
     inputs: [{name: 'in', type: 'IMAGE'}], outputs: [{name: 'out', type: 'IMAGE'}],
     preview: `<div class="caption">${esc(p.layer === 'none' ? '无攻击 (直通)'
       : Object.entries(p.attack_params || {}).map(([k,v]) => k + '=' + v).join(' · ')
-      || p.layer)}</div>`}, atkX, ROW_E, false);
+      || p.layer)}</div>`}, atkX, Y_TOP, false);
   g.links.push({from: ['p_emb', 0], to: ['p_attack', 0], type: 'IMAGE'});
 
+  // ---- 解码链（下排，左→右）----
   cap('p_attacked', '攻击后 attacked', {
     tint: 'IMAGE', inputs: [{name: 'in', type: 'IMAGE'}],
     outputs: [{name: 'image', type: 'IMAGE'}], preview: pvImage(n.attacked.png),
-    badge: n.attacked.psnr + ' dB'}, 30, ROW_D, false);
-  // 右上 → 左下的长桥接线, 穿过两行之间的空白区 (不是穿过节点)
-  g.links.push({from: ['p_attack', 0], to: ['p_attacked', 0], type: 'IMAGE'});
+    badge: n.attacked.psnr + ' dB'}, 30, Y_BOT, false);
+  // 折返通道：攻击层 → attacked，走右侧竖直走廊（renderGraph 识别 crossLane 走直角）
+  g.links.push({from: ['p_attack', 0], to: ['p_attacked', 0],
+                type: 'IMAGE', crossLane: true});
 
-  const d = chain('decoder', p.dec.spec, p.dec.thumbs, ROW_D);
-  g.links.push({from: ['p_attacked', 0], to: [panoId('d',
-    (p.dec.spec && p.dec.spec.modules[0]) ? p.dec.spec.modules[0].id : 'x'), 0],
-    type: 'IMAGE'});
+  const d = chain('decoder', p.dec.spec, p.dec.thumbs, Y_BOT, {src: 'p_attacked'});
   if (d.last) g.links.push({from: [d.last, 0], to: ['p_decoded', 0], type: 'MESSAGE'});
   cap('p_decoded', '提取比特', {
     tint: 'METRICS', inputs: [{name: 'logits', type: 'MESSAGE'}],
     preview: pvBits(n.decoded.bits, n.decoded.ref),
-    badge: 'BER ' + p.metrics.ber}, d.x + 26, ROW_D, false);
+    badge: 'BER ' + p.metrics.ber}, d.x + 26, Y_BOT, false);
 
-  g.labels = [
-    {x:30, y:62, text:'① 编码器 ENCODER', sub:'cover + message → 水印图'},
-    {x:embX, y:340, text:'② 噪声层 NOISE', sub:'推理侧真实退化'},
-    {x:30, y:470, text:'③ 解码器 DECODER', sub:'含攻击图 → 提取比特'},
+  const right = atkX + CARD_W + 30;
+  g.lanes = [
+    {x:16,  y:Y_TOP - 26, w:Math.max(atkX + CARD_W, right) - 16, h:392,
+     title:'① 编码器 · ENCODER', sub:'cover + message → 水印图 → 噪声攻击'},
+    {x:16,  y:Y_BOT - 26, w:Math.max(d.x + CARD_W + 30, right) - 16, h:360,
+     title:'② 解码器 · DECODER', sub:'攻击后图像 → 提取比特 · 点击模块可改结构'},
   ];
   graph = g;
-  $('canvas').style.minWidth = Math.max(1800, d.x + 320) + 'px';
+  $('canvas').style.minWidth = Math.max(1800, right, d.x + CARD_W + 40) + 'px';
   renderGraph();
 }
 
+let panoBusy = false, panoPending = false;
 async function showPanorama() {
+  if (panoBusy) { panoPending = true; return; }   // 连点合并为一次，避免堆积
+  panoBusy = true;
   const fw = ACTIVE_FW || ($('fw') && $('fw').value) || 'hidden';
   const layer = ($('panoLayer') && $('panoLayer').value) || 'none';
   const st = $('blockStatus');
   st.textContent = '整链追踪中 (编码 → 攻击 → 解码)...';
   st.className = 'status';
-  // 两侧都暂存过时优先画用户改过的结构, 否则按框架原始配方
-  const body = (staged.enc && staged.dec)
-    ? {framework: fw, enc_spec: staged.enc, dec_spec: staged.dec, layer, seed: 0}
-    : {framework: fw, layer, seed: 0};
-  const d = await api('/api/panorama', body);
+  let d;
+  try {
+    // 两侧都暂存过时优先画用户改过的结构, 否则按框架原始配方
+    const body = (staged.enc && staged.dec)
+      ? {framework: fw, enc_spec: staged.enc, dec_spec: staged.dec, layer, seed: 0}
+      : {framework: fw, layer, seed: 0};
+    d = await api('/api/panorama', body, 120000);
+  } catch (e) {
+    d = {ok:false, error:e.message};
+  } finally {
+    panoBusy = false;
+  }
   if (!d.ok) {
     st.textContent = '全景失败: ' + d.error;
     st.className = 'status err';
     logAction('全景失败', d.error);
+    if (panoPending) { panoPending = false; showPanorama(); }
     return;
   }
   panorama = d; panoramaOn = true;
@@ -1390,6 +1509,7 @@ async function showPanorama() {
     (d.algorithmic ? ' · 传统算法无积木链' : ' · 点节点可改结构');
   st.className = 'status ok';
   logAction('整体链路', fw + ' / ' + layer);
+  if (panoPending) { panoPending = false; showPanorama(); }   // 期间有改动才重跑
 }
 function backToBench() {
   panoramaOn = false;
@@ -1774,54 +1894,93 @@ function initTrainUI() {
   refreshRunsCompare();
 }
 
+let fsBusy = false, fsPending = null;
 async function fsInto(path, inputEl, listEl) {
   // 目录名/路径来自服务器文件系统 (外部输入), 一律用 DOM 文本节点, 不拼 HTML 串:
   // 内联 onclick 里的 encodeURIComponent 不编码单引号, 仍能被文件名逃逸出 JS。
-  const r = await api('/api/fs', {path});
+  if (fsBusy) { fsPending = path; return; }
+  fsBusy = true;
+  listEl.innerHTML = '<div class="status">读取目录中…</div>';
+  let r;
+  try { r = await api('/api/fs', {path}, 30000); }
+  catch (e) { r = {error: e.message}; }
+  finally { fsBusy = false; }
   listEl.innerHTML = '';
   if (r.error) {
     const d = document.createElement('div');
     d.className = 'status err'; d.textContent = r.error;
-    listEl.appendChild(d); return r;
+    listEl.appendChild(d);
+    if (fsPending) { const p = fsPending; fsPending = null; fsInto(p, inputEl, listEl); }
+    return r;
   }
   if (r.roots) {
-    if (!r.roots.length) {          // 服务器上没有可浏览根目录: 别把 undefined 再喂给自己
+    renderFsRoots(r.roots, inputEl, listEl);
+    if (!r.roots.length) {
       const d = document.createElement('div');
       d.className = 'status err';
       d.textContent = '没有可浏览的根目录 (检查服务器路径或 WMFLOW_FS_ROOTS)';
       listEl.appendChild(d); return r;
     }
     inputEl.value = r.roots[0];
-    return fsInto(r.roots[0], inputEl, listEl);
+    const rr = await fsInto(r.roots[0], inputEl, listEl);
+    if (fsPending) { const p = fsPending; fsPending = null; fsInto(p, inputEl, listEl); }
+    return rr;
   }
+  renderFsRoots(null, inputEl, listEl);
   const head = document.createElement('div');
-  head.className = 'row';
+  head.className = 'fs-head';
   const b = document.createElement('b');
-  b.style.fontSize = '12px'; b.textContent = r.path;
+  b.textContent = '📂 ' + r.path;
   const sp = document.createElement('span');
-  sp.className = 'status'; sp.textContent = `本目录图片: ${r.n_images}`;
+  sp.className = 'status ok';
+  sp.textContent = `本目录 ${r.n_images}${r.n_images_capped ? '+' : ''} 张图 · ${r.dirs.length} 个子目录`;
   head.append(b, sp); listEl.appendChild(head);
   for (const d of r.dirs) {
     const row = document.createElement('div');
-    row.className = 'dirrow';
-    row.addEventListener('click', () => {         // 闭包传原始路径, 不用内联 JS
-      inputEl.value = d.path;
-      fsInto(d.path, inputEl, listEl);
+    row.className = 'dirrow' + (d.path === inputEl.value.trim() ? ' sel' : '');
+    row.addEventListener('dblclick', () => {         // 双击进入目录
+      inputEl.value = d.path; fsInto(d.path, inputEl, listEl);
     });
-    row.append('📁 ' + d.name);
+    row.addEventListener('click', () => {            // 单击选中为数据集路径
+      inputEl.value = d.path;
+      listEl.querySelectorAll('.dirrow').forEach(x => x.classList.remove('sel'));
+      row.classList.add('sel');
+    });
+    const icon = document.createElement('span');
+    icon.textContent = '📁';
+    const name = document.createElement('span');
+    name.textContent = d.name;
+    row.append(icon, name);
     const n = document.createElement('span');
-    n.className = 'n'; n.textContent = `${d.n_images} 图`;
+    n.className = 'n'; n.textContent = d.n_images ? `≈${d.n_images} 图` : '—';
     row.appendChild(n);
     listEl.appendChild(row);
   }
   if (!r.dirs.length) {
     const d = document.createElement('div');
-    d.className = 'status'; d.textContent = '（无子目录）';
+    d.className = 'status'; d.textContent = '（本目录无子目录；可直接用当前路径训练）';
     listEl.appendChild(d);
   }
+  if (fsPending) { const p = fsPending; fsPending = null; fsInto(p, inputEl, listEl); }
   return r;
 }
-function fsScan() { return fsInto($('dsPath').value.trim(), $('dsPath'), $('fsList')); }
+function renderFsRoots(roots, inputEl, listEl) {
+  const box = $('fsRoots'); if (!box) return;
+  box.innerHTML = '';
+  const list = roots || (window.FS_ROOTS_CACHE || []);
+  if (roots) window.FS_ROOTS_CACHE = roots;
+  for (const p of list) {
+    const b = document.createElement('button');
+    b.className = 'fs-root'; b.textContent = '📁 ' + p;
+    b.title = '跳到 ' + p;
+    b.addEventListener('click', () => { inputEl.value = p; fsInto(p, inputEl, listEl); });
+    box.appendChild(b);
+  }
+}
+function fsScan() {
+  const p = $('dsPath').value.trim();
+  return fsInto(p, $('dsPath'), $('fsList'));
+}
 function fsEnter(p) { $('dsPath').value = p; fsScan(); }
 function fsUp() {
   const p = $('dsPath').value.trim().replace(/\/+$/,'');

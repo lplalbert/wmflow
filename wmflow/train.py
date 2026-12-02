@@ -217,31 +217,70 @@ def apply_attacks(x, attacks: List[str], rng: np.random.Generator):
 IMG_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
 
-def _count_images(path: str) -> int:
+def _count_images(path: str, cap: int = 20000) -> int:
+    """递归图片数，到 cap 就提前停（只用于展示量级，不需精确）。"""
     n = 0
     for _root, _dirs, files in os.walk(path):
         n += sum(1 for f in files
                  if os.path.splitext(f)[1].lower() in IMG_EXTS)
-        if n > 20000:
+        if n >= cap:
             break
     return n
 
 
-def scan_dataset(path: str):
-    """目录里的图片数 (递归) 与子目录 (一层, 含各自递归图片数)。"""
+def _quick_count(path: str, cap: int = 2000) -> int:
+    """目录浏览用的快速图片数：只扫顶层 + 一层子目录，最多看 cap 个文件。
+    完整 os.walk 在大目录（几十万文件/网络盘）上要十几秒，用户会以为「扫描点不动」。
+    训练真正读取走 load_dataset，那里才做完整递归；这里只给量级提示。"""
+    n = 0
+    try:
+        with os.scandir(path) as it:
+            entries = list(it)
+    except OSError:
+        return 0
+    for e in entries:
+        if n >= cap:
+            break
+        try:
+            if e.is_file() and os.path.splitext(e.name)[1].lower() in IMG_EXTS:
+                n += 1
+            elif e.is_dir():
+                with os.scandir(e.path) as sub:
+                    n += sum(1 for f in sub
+                             if f.is_file()
+                             and os.path.splitext(f.name)[1].lower() in IMG_EXTS)
+        except OSError:
+            continue
+    return min(n, cap)
+
+
+def scan_dataset(path: str, quick: bool = True):
+    """目录里的图片数与子目录（一层）。
+
+    quick=True（目录浏览器默认）：每个子目录只做浅层统计，秒级返回；
+    返回 n_images_capped=True 表示数字是量级不是精确值。
+    quick=False（训练前校验）：完整递归，精确但有 cap 保护。
+    """
     out = {"path": path, "dirs": []}
     try:
-        entries = sorted(os.scandir(path), key=lambda e: e.name)
+        with os.scandir(path) as it:
+            entries = sorted(it, key=lambda e: e.name)
     except OSError as e:
         return {"error": str(e)}
+    counter = _quick_count if quick else _count_images
     n_here = 0
     for e in entries:
-        if e.is_dir():
-            out["dirs"].append({"name": e.name, "path": e.path,
-                                "n_images": _count_images(e.path)})
-        elif e.is_file() and os.path.splitext(e.name)[1].lower() in IMG_EXTS:
-            n_here += 1
-    out["n_images"] = n_here or _count_images(path)
+        try:
+            if e.is_dir():
+                out["dirs"].append({"name": e.name, "path": e.path,
+                                    "n_images": counter(e.path)})
+            elif os.path.splitext(e.name)[1].lower() in IMG_EXTS:
+                n_here += 1
+        except OSError:
+            continue
+    out["n_images"] = n_here or counter(path)
+    if quick:
+        out["n_images_capped"] = True
     return out
 
 

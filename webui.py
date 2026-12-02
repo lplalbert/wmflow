@@ -563,12 +563,21 @@ FS_ROOTS = ([r for r in _env_roots.split(os.pathsep) if r] if _env_roots
 
 
 def op_defaults(_d):
-    """前端默认值: 数据集根目录优先 /mnt/xsj2023/Datasets, 不在则回退白名单。"""
-    pref = "/mnt/xsj2023/Datasets"
+    """前端默认值: 逐台探测常见数据集根, 命中哪个用哪个。
+    两台服务器挂载不同: A 机没有 /mnt/xsj2023/Datasets，B 机才有；
+    写死单一路径会让 A 机目录浏览器一进来就报「不是目录」。"""
+    candidates = [
+        "/mnt/xsj2023/Datasets", "/mnt/xsj2023", "/mnt/lpl/datasets",
+        "/data/xsj/dataset", "/data/hsj/Datasets", "/data",
+    ]
+    pref = candidates[0]
+    root = next((p for p in candidates if os.path.isdir(p)), "")
+    if not root:
+        root = next((r for r in FS_ROOTS if os.path.isdir(r)), "")
     exists = os.path.isdir(pref)
-    root = pref if exists else next((r for r in FS_ROOTS if os.path.isdir(r)), "")
     return {"ok": True, "dataset_root": root, "preferred": pref,
-            "preferred_exists": exists, "fs_roots": FS_ROOTS}
+            "preferred_exists": exists, "fs_roots": FS_ROOTS,
+            "candidates": candidates}
 
 
 def op_fs(d):

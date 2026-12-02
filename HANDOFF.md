@@ -360,6 +360,19 @@ python tests/test_smoke.py && python tests/test_netspec.py && python tests/test_
     `body` 加 `.pano-mode`（CSS 隐藏 `.bench-only` 与 `#benchStrip`），
     `backToBench()` / 换框架时移除；点全景节点进编辑仍可用。回归见
     `test_panorama.py::test_pano_mode_ui_wiring`，两台服务器 Playwright 实测 PASS。
+50. **全景图的扇形乱线**：`NetSpec` 里多数模块的 `from=None` 表示「接上一模块」，
+    但 `drawPanorama` 旧代码把它当 `['image']`，于是每个模块都从 cover 拉一条线，
+    满屏扇形。修：`from` 缺省改接前驱 `prev.src`；布局改蛇形两行（编码上排/解码下排），
+    `crossLane` 折返线走右侧竖直通道，加 `.lane` 泳道分区。回归见 #49 同一测试。
+51. **连点重接口像「卡死」**：`run_demo`/`panorama` 每次都建 10 张网，连点 5 次就
+    五个请求并发打满 CPU，前端无超时无锁一直转圈。修：`api(path,body,timeoutMs)`
+    加 AbortController 超时；`runDemo` 加 `demoBusy` 锁 + 按钮禁用 + 耗时显示；
+    `showPanorama` 加 `panoBusy`/`panoPending` 合并连点。
+52. **目录浏览器「扫描点不动」有两因**：① A 机根本没有 `/mnt/xsj2023/Datasets`
+    （那是 B 机的挂载），写死单路径必然报「不是目录」→ `op_defaults` 改逐台探测
+    候选路径；② `scan_dataset` 对每个子目录完整 `os.walk`，几十万文件的网络盘上
+    要 11 秒 → 目录浏览改用 `_quick_count`（顶层+一层、cap 2000），训练读取仍走
+    `load_dataset` 完整递归。前端目录树改单击选中/双击进入 + 快捷根按钮 + 量级提示。
 
 ## 6. 未完成 / 下一步（按优先级候选）
 

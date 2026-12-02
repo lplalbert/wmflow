@@ -69,6 +69,11 @@ def test_pano_mode_ui_wiring():
     # 全景成功路径与回退路径都要能关掉 pano-mode
     check(html.count("classList.remove('pano-mode')") >= 2,
           "关闭 pano-mode 的路径不足（应含换框架 + backToBench）")
+    # 全景布局：from 缺省必须接前驱，不能每个模块都连 cover（扇形乱线）
+    check("const frm = explicit || (prev ? [prev.src] : [])" in html,
+          "链式 from 回退丢失，全景会画扇形乱线")
+    check("crossLane: true" in html, "攻击→attacked 折返通道未标记")
+    check(".lane-title" in html and "graph.lanes" in html, "泳道分区样式/数据缺失")
     print("[ok] pano-mode ui wiring")
 
 
