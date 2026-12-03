@@ -1025,6 +1025,25 @@ def op_agent(d):
             "raw": raw}
 
 
+
+def op_chain_repair(d):
+    """验证并修复用户组装的 encoder→attack→decoder 整链路。"""
+    enc = d.get("encoder_spec")
+    dec = d.get("decoder_spec")
+    if not isinstance(enc, dict) or not isinstance(dec, dict):
+        return {"ok": False, "error": "请先暂存 encoder 与 decoder 两侧结构"}
+    diagnostic = d.get("diagnostic", "")
+    if not isinstance(diagnostic, str):
+        diagnostic = str(diagnostic)
+    layer = d.get("attack_layer") or "none"
+    try:
+        from wmflow.chain_repair import repair_chain
+        return repair_chain(enc, dec, diagnostic=diagnostic,
+                            attack_layer=str(layer),
+                            max_rounds=d.get("max_rounds", 2))
+    except Exception as exc:
+        return {"ok": False, "error": f"整链路修复失败: {type(exc).__name__}: {exc}"}
+
 OPS = {
     "modules": op_modules, "recipes": op_recipes, "build": op_build,
     "swap": op_swap, "prompt": op_prompt, "apply_reply": op_apply_reply,
@@ -1041,6 +1060,7 @@ OPS = {
     "recipe_export": op_recipe_export, "recipe_import": op_recipe_import,
     "module_list": op_module_list, "module_add": op_module_add,
     "module_delete": op_module_delete, "agent": op_agent,
+    "chain_repair": op_chain_repair,
     "ui_log": op_ui_log, "ui_log_add": op_ui_log_add,
     "ui_log_clear": op_ui_log_clear,
 }

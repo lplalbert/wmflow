@@ -357,6 +357,7 @@
   <label class="bench-only">msg_len <input id="benchMsgLen" type="number" value="30" style="width:60px" onchange="benchInvalidate()" oninput="benchInvalidate()"></label>
   <label class="bench-only">size <input id="benchSize" type="number" value="128" step="32" style="width:64px" onchange="benchInvalidate()" oninput="benchInvalidate()"></label>
   <button class="bench-only" onclick="buildBench()">🔧 构建校验</button>
+  <button class="bench-only" onclick="undoBlockEdit()">↶ 撤销修改</button>
   <button class="bench-only" onclick="autoLayout()">✨ 美化布局</button>
   <button class="bench-only" onclick="runTrace()">▶ 逐积木追踪</button>
   <button class="bench-only" onclick="benchClear()">清空组装台</button>
@@ -643,6 +644,14 @@
       </div>
       <div class="caption" style="margin-top:2px" id="agentTarget"></div>
       <div id="agentResult" style="margin-top:8px"></div>
+      <hr style="border:0;border-top:1px solid var(--bd);margin:14px 0">
+      <h3 style="margin:4px 0 6px">整链路修复 Agent</h3>
+      <div class="status" style="margin-bottom:7px">验证 encoder → 攻击 → decoder，并检查训练梯度。只返回通过整链路验证的候选；不会自动覆盖当前结构。</div>
+      <div class="row"><label>测试攻击 <select id="chainAttack"><option value="none">none</option></select></label>
+        <button class="primary" onclick="runChainRepair()">🩺 验证 / 自动修复</button>
+        <span id="chainRepairStatus" class="status"></span></div>
+      <textarea id="chainRepairDiagnostic" rows="3" placeholder="可选：粘贴训练、测试或拼装时报错；也可描述预期行为"></textarea>
+      <div id="chainRepairResult" style="margin-top:8px"></div>
     </div>
     <div class="pane" id="pane-log" style="display:none">
       <div class="row">
@@ -680,10 +689,18 @@ function esc(s) {
 }
 let RECIPES=null, MODULES=null;
 let view='pipe', graph={nodes:[],links:[]}, blocksSpec=null, editSel=null, mixSpec=null;
+let directSpecMode=false; // 手工/Agent 编辑后的 NetSpec 是真源，构建校验不得回退到旧组装段
+function setDirectSpecMode(on) {
+  directSpecMode = !!on;
+  ['benchMode','benchMsgLen','benchSize'].forEach(id => {
+    const el = $(id); if (el) el.disabled = directSpecMode;
+  });
+}
 // 节点手工布局: id -> {x,y}; 端口拖线状态
 let nodeLayout = {}, openNodes = {}, wire = null;
 let COMPONENTS=null, benchSegs=[];
 let agentPendingSpec=null;   // agent 产出的网络, 供「载入到积木链」
+let chainRepairPending=null, blocksHistory=[]; // 整链路修复候选 / 手工编辑撤销栈
 let benchSide = {};          // 组装台已构建的两侧 NetSpec (encoder/decoder), 存配方用
 let benchSideVer = -1;       // benchSide 对应哪一版组装台状态 (存盘前最后一道核对)
 let benchVer = 0;            // 组装台状态版本: 异步构建返回时用来丢弃过期响应
@@ -1373,6 +1390,8 @@ function findSeg(fw, part, key) {
 }
 
 function addSeg(fw, part, key) {
+  if (directSpecMode && blocksSpec && !confirm('当前网络有手工/Agent 修改。切回积木段组装会从空台开始，确认继续？')) return;
+  if (directSpecMode) { setDirectSpecMode(false); benchSegs = []; benchSide = {}; }
   const seg = findSeg(fw, part, key);
   benchSegs.push(JSON.parse(JSON.stringify(seg)));
   benchSide = {};                 // 台子一变, 已构建的 spec 立即失效, 防存错配方
@@ -1386,6 +1405,7 @@ function loadWhole(fw, part) {
   // 关键: 整段自带固定的 msg_len/size, 组装台参数必须同步过去, 否则模态/消息长
   // 错配会产出怪异的张量形状甚至 torch 维度报错 (用户踩过, 见日志)。
   const m = FRAMEWORKS && FRAMEWORKS[fw];
+  setDirectSpecMode(false);
   if ($('benchMode')) $('benchMode').value = part === 'encoder' ? 'encoder' : 'decoder';
   if (m && $('benchMsgLen')) $('benchMsgLen').value = m.msg_len || 30;
   if (m && $('benchSize')) $('benchSize').value = m.size || 128;
@@ -1415,6 +1435,7 @@ function benchInvalidate() {          // 模式/消息长/尺寸一改, 已构�
   if (st) { st.textContent = '参数已改, 请重新构建校验'; st.className = 'status'; }
 }
 function benchClear() {
+  setDirectSpecMode(false);
   benchSegs = []; benchSide = {}; benchVer++; blocksSpec = null;
   nodeLayout = {}; openNodes = {};
   renderBenchStrip(); drawBlocks({});
@@ -1422,6 +1443,10 @@ function benchClear() {
 
 function renderBenchStrip() {
   const el = $('benchStrip');
+  if (directSpecMode) {
+    el.innerHTML = '<span class="status">当前由手工编辑的 NetSpec 驱动；「构建校验」会直接验证当前结构。加组件前会提示切回组装模式。</span>';
+    return;
+  }
   if (!benchSegs.length) {
     el.innerHTML = '<span class="status">组装台空: 从右侧组件库点「＋」拣段 (整段载入可直接建整网)</span>';
     return;
@@ -1438,30 +1463,42 @@ function renderBenchStrip() {
 async function buildBench() {
   const ver = ++benchVer;                        // 本次构建对应的台子版本
   const segSnap = JSON.stringify(benchSegs);
+  const specSnap = directSpecMode ? JSON.stringify(blocksSpec) : '';
   const pSnap = [$('benchMode').value, +$('benchMsgLen').value, +$('benchSize').value];
-  const r = await api('/api/assemble', {
-    mode: pSnap[0], msg_len: pSnap[1], size: pSnap[2],
-    segments: benchSegs});
+  let r, report;
+  if (directSpecMode && blocksSpec) {
+    r = await api('/api/build', {spec: blocksSpec});
+    report = r && r.report;
+  } else {
+    r = await api('/api/assemble', {
+      mode: pSnap[0], msg_len: pSnap[1], size: pSnap[2], segments: benchSegs});
+    report = r && r.report;
+  }
   // 响应在途时台子/参数被改过 → 丢弃过期结果, 别把旧 spec 写回缓存
   if (ver !== benchVer || JSON.stringify(benchSegs) !== segSnap ||
+      (directSpecMode && JSON.stringify(blocksSpec) !== specSnap) ||
       $('benchMode').value !== pSnap[0] ||
       +$('benchMsgLen').value !== pSnap[1] ||
       +$('benchSize').value !== pSnap[2]) return null;
-  if (!r.ok) {
+  if (!r || !report || !report.ok) {
     const part = $('benchMode').value === 'encoder' ? 'encoder' : 'decoder';
     delete benchSide[part];        // 构建失败: 该侧缓存作废, 别把旧 spec 存成配方
-    logAction('构建失败', r.error);
-    $('blockStatus').textContent = '构建失败: ' + r.error;
+    logAction('构建失败', (r && (r.error || (report && report.error))) || 'unknown');
+    $('blockStatus').textContent = '构建失败: ' + ((r && (r.error || (report && report.error))) || '未知错误');
     $('blockStatus').className = 'status err';
     return null;
   }
-  blocksSpec = r.spec;
-  benchSide['message' in r.spec.input ? 'encoder' : 'decoder'] = r.spec;
+  if (!directSpecMode) {
+    blocksSpec = r.spec;
+    benchSegs = JSON.parse(JSON.stringify(benchSegs));
+  }
+  benchSide['message' in blocksSpec.input ? 'encoder' : 'decoder'] = blocksSpec;
   benchSideVer = benchVer;        // 标记缓存对应的台子版本
   drawBlocks({});
-  $('blockStatus').innerHTML = `✓ 构建通过 · 输出 ${JSON.stringify(r.report.out_shape)}` +
-    (r.report.auto_adapters.length
-      ? ` · 自动适配 ${r.report.auto_adapters.length} 处` : '');
+  autoLayout();
+  $('blockStatus').innerHTML = `✓ 构建通过 · 输出 ${JSON.stringify(report.out_shape)}` +
+    (report.auto_adapters.length
+      ? ` · 自动适配 ${report.auto_adapters.length} 处` : '');
   $('blockStatus').className = 'status ok';
   return r;
 }
@@ -1825,6 +1862,7 @@ function setEditStatus(msg, cls) {
 }
 async function commitSwap(patch, okMsg) {
   const ver = benchVer;
+  const before = JSON.parse(JSON.stringify(blocksSpec));
   const r = await api('/api/swap', {spec: blocksSpec, patch});
   if (!r.ok) { setEditStatus(r.error, 'err'); return false; }
   if (ver !== benchVer) {          // 请求在途时台子被改过 → 丢弃, 免覆盖新状态
@@ -1832,13 +1870,18 @@ async function commitSwap(patch, okMsg) {
     return false;
   }
   benchVer++; benchSide = {};      // 结构变了: 在途构建作废, 缓存重写
+  setDirectSpecMode(true);
+  renderBenchStrip();
   blocksSpec = r.spec;
   const _side = 'message' in r.spec.input ? 'enc' : 'dec';
   benchSide[_side === 'enc' ? 'encoder' : 'decoder'] = r.spec;
   benchSideVer = benchVer;        // 标记缓存对应的台子版本
   staged[_side] = JSON.parse(JSON.stringify(r.spec));
-  if (panoramaOn) showPanorama(); else drawBlocks({});
-  setEditStatus(okMsg, 'ok');
+  blocksHistory.push(before);
+  if (blocksHistory.length > 20) blocksHistory.shift();
+  if (panoramaOn) showPanorama(); else { drawBlocks({}); autoLayout(); }
+  const adapterCount = (r.report && r.report.auto_adapters || []).length;
+  setEditStatus(okMsg + (adapterCount ? ` · 已自动插入 ${adapterCount} 处通道适配` : ' · 参数/形状已重算'), 'ok');
   return true;
 }
 
@@ -2960,11 +3003,17 @@ async function runAgent() {
         agentPendingSpec = r.new_spec;
         loadBtn = `<button onclick="loadAgentSpec()">载入到积木链</button>`;
       } else {
+        blocksHistory.push(JSON.parse(JSON.stringify(blocksSpec)));
+        if (blocksHistory.length > 20) blocksHistory.shift();
         benchVer++; benchSide = {};
+        setDirectSpecMode(true);
         blocksSpec = r.new_spec;
-        benchSide['message' in r.new_spec.input ? 'encoder' : 'decoder'] = r.new_spec;
+        const agentSide = 'message' in r.new_spec.input ? 'enc' : 'dec';
+        staged[agentSide] = JSON.parse(JSON.stringify(r.new_spec));
+        benchSide[agentSide === 'enc' ? 'encoder' : 'decoder'] = r.new_spec;
         benchSideVer = benchVer;
         drawBlocks({});
+        autoLayout();
         agentPendingSpec = null;
       }
     } else {
@@ -2984,15 +3033,135 @@ async function runAgent() {
 function loadAgentSpec() {
   if (!agentPendingSpec) return;
   setView('blocks');
+  if (blocksSpec) { blocksHistory.push(JSON.parse(JSON.stringify(blocksSpec))); if (blocksHistory.length > 20) blocksHistory.shift(); }
   benchVer++; benchSide = {};
+  setDirectSpecMode(true);
   blocksSpec = agentPendingSpec;
-  benchSide['message' in agentPendingSpec.input ? 'encoder' : 'decoder'] = agentPendingSpec;
+  const loadedSide = 'message' in agentPendingSpec.input ? 'enc' : 'dec';
+  $('benchMode').value = loadedSide === 'enc' ? 'encoder' : 'decoder';
+  $('benchMsgLen').value = agentPendingSpec.input.message ? agentPendingSpec.input.message[0] : (staged.enc && staged.enc.input.message ? staged.enc.input.message[0] : 30);
+  $('benchSize').value = agentPendingSpec.input.image[1];
+  setDirectSpecMode(true);
+  staged[loadedSide] = JSON.parse(JSON.stringify(agentPendingSpec));
+  benchSide[loadedSide === 'enc' ? 'encoder' : 'decoder'] = agentPendingSpec;
   benchSideVer = benchVer;
   benchSegs = [];
   drawBlocks({});
+  autoLayout();
   renderBenchStrip();
   agentPendingSpec = null;
   $('agentStatus').textContent = '✓ 已载入积木链'; $('agentStatus').className = 'status ok';
+}
+
+/* ================= 整链路修复 Agent ================= */
+async function chainRepairPair() {
+  let enc = staged.enc ? JSON.parse(JSON.stringify(staged.enc)) : null;
+  let dec = staged.dec ? JSON.parse(JSON.stringify(staged.dec)) : null;
+  if (mixSpec) {
+    enc ||= mixSpec.enc && JSON.parse(JSON.stringify(mixSpec.enc));
+    dec ||= mixSpec.dec && JSON.parse(JSON.stringify(mixSpec.dec));
+  }
+  if (blocksSpec) {
+    if (blocksSpec.input && blocksSpec.input.message) enc ||= JSON.parse(JSON.stringify(blocksSpec));
+    else dec ||= JSON.parse(JSON.stringify(blocksSpec));
+  }
+  if (!enc || !dec) {
+    const fw = $('fw').value;
+    if (fw.startsWith('custom:')) {
+      const rr = await api('/api/recipe_get', {name: fw.slice(7)});
+      if (rr && rr.ok && rr.recipe) {
+        enc ||= rr.recipe.encoder; dec ||= rr.recipe.decoder;
+      }
+    } else if (RECIPES && RECIPES[fw]) {
+      enc ||= RECIPES[fw].encoder; dec ||= RECIPES[fw].decoder;
+    }
+  }
+  if (!enc || !dec) throw new Error('请先暂存 encoder 和 decoder 两侧结构');
+  return {encoder_spec: enc, decoder_spec: dec};
+}
+function fillChainAttackOptions() {
+  const el = $('chainAttack');
+  if (!el || !LAYERS.length) return;
+  const selected = el.value || 'none';
+  el.innerHTML = LAYERS.map(x => `<option value="${esc(x.name)}">${esc(x.name)} · ${esc(x.doc||'')}</option>`).join('');
+  el.value = LAYERS.some(x => x.name === selected) ? selected : 'none';
+}
+async function runChainRepair() {
+  const st = $('chainRepairStatus'), box = $('chainRepairResult');
+  st.textContent = '验证整条链路中…'; st.className = 'status'; box.innerHTML = '';
+  chainRepairPending = null;
+  const ver = benchVer, stagedSnap = JSON.stringify(staged);
+  const fwAtRequest = $('fw').value, mixAtRequest = JSON.stringify(mixSpec);
+  const attackAtRequest = $('chainAttack').value;
+  let pair;
+  try { pair = await chainRepairPair(); }
+  catch (e) { st.textContent = e.message; st.className = 'status err'; return; }
+  const req = {...pair, diagnostic: $('chainRepairDiagnostic').value.trim(),
+               attack_layer: $('chainAttack').value, max_rounds: 2};
+  const r = await api('/api/chain_repair', req);
+  if (ver !== benchVer || stagedSnap !== JSON.stringify(staged) ||
+      fwAtRequest !== $('fw').value || mixAtRequest !== JSON.stringify(mixSpec) ||
+      attackAtRequest !== $('chainAttack').value) {
+    st.textContent = '验证期间网络或测试条件已变化，结果已丢弃；请重新运行'; st.className = 'status err'; return;
+  }
+  if (!r || !r.ok) {
+    st.textContent = (r && r.error) || '整链路验证失败'; st.className = 'status err';
+    const details = r && {stage:r.stage, validation:r.validation, attempts:r.attempts};
+    box.innerHTML = (details ? `<pre class="logbox">${esc(JSON.stringify(details, null, 2))}</pre>` : '') +
+      (r && r.prompt ? `<details style="margin-top:6px"><summary class="caption">复制专用修复提示词，交给外部模型</summary><pre class="logbox">${esc(r.prompt)}</pre></details>` : '');
+    return;
+  }
+  const v = r.validation || {};
+  const report = `阶段：${esc(v.stage||'完成')} · attack=${esc(v.attack_layer||'none')} · BER=${esc(v.ber)} · loss=${esc(v.loss)} · 自动适配 enc/dec ${((v.auto_adapters||{}).encoder||[]).length}/${((v.auto_adapters||{}).decoder||[]).length}`;
+  chainRepairPending = {encoder:r.encoder_spec, decoder:r.decoder_spec};
+  st.textContent = r.repaired ? '✓ 候选修复通过整链路验证' : '✓ 当前网络已通过整链路验证';
+  st.className = 'status ok';
+  box.innerHTML = `<div class="status ok">${report}</div>` +
+    (r.summary ? `<div style="margin:6px 0">${esc(r.summary)}</div>` : '') +
+    (r.repaired ? `<div class="row"><button class="primary" onclick="applyChainRepair()">采用到训练 / 评测暂存</button><button onclick="loadChainRepairSide('enc')">载入 encoder 手工编辑</button><button onclick="loadChainRepairSide('dec')">载入 decoder 手工编辑</button></div>` : '') +
+    `<details style="margin-top:6px"><summary class="caption">验证明细</summary><pre class="logbox">${esc(JSON.stringify(v, null, 2))}</pre></details>`;
+}
+function applyChainRepair() {
+  if (!chainRepairPending) return;
+  staged.enc = JSON.parse(JSON.stringify(chainRepairPending.encoder));
+  staged.dec = JSON.parse(JSON.stringify(chainRepairPending.decoder));
+  renderStageBar(); renderTrainFwOptions();
+  const st = $('chainRepairStatus');
+  st.textContent = '✓ 修复网络已暂存，可直接训练/评测；当前编辑画布未覆盖';
+  st.className = 'status ok';
+}
+function loadChainRepairSide(side) {
+  if (!chainRepairPending) return;
+  const spec = JSON.parse(JSON.stringify(side === 'enc' ? chainRepairPending.encoder : chainRepairPending.decoder));
+  if (blocksSpec) { blocksHistory.push(JSON.parse(JSON.stringify(blocksSpec))); if (blocksHistory.length > 20) blocksHistory.shift(); }
+  setView('blocks');
+  benchVer++; benchSide = {}; benchSide[side === 'enc' ? 'encoder' : 'decoder'] = spec;
+  benchSideVer = benchVer; blocksSpec = spec; benchSegs = [];
+  $('benchMode').value = side === 'enc' ? 'encoder' : 'decoder';
+  $('benchMsgLen').value = spec.input.message ? spec.input.message[0] : (staged.enc && staged.enc.input.message ? staged.enc.input.message[0] : 30);
+  $('benchSize').value = spec.input.image[1];
+  setDirectSpecMode(true);
+  nodeLayout = {}; openNodes = {};
+  drawBlocks({}); autoLayout(); renderBenchStrip();
+  $('chainRepairStatus').textContent = `✓ ${side} 已载入手工编辑；原暂存链路仍保留`;
+  $('chainRepairStatus').className = 'status ok';
+}
+function undoBlockEdit() {
+  if (!blocksHistory.length) {
+    const st = $('blockStatus'); st.textContent = '没有可撤销的手工修改'; st.className = 'status'; return;
+  }
+  const prior = blocksHistory.pop();
+  setDirectSpecMode(true);
+  blocksSpec = JSON.parse(JSON.stringify(prior));
+  const side = prior.input.message ? 'enc' : 'dec';
+  $('benchMode').value = side === 'enc' ? 'encoder' : 'decoder';
+  $('benchMsgLen').value = prior.input.message ? prior.input.message[0] : (staged.enc && staged.enc.input.message ? staged.enc.input.message[0] : 30);
+  $('benchSize').value = prior.input.image[1];
+  benchSide[side === 'enc' ? 'encoder' : 'decoder'] = JSON.parse(JSON.stringify(prior));
+  staged[side] = JSON.parse(JSON.stringify(prior));
+  benchVer++; benchSideVer = benchVer;
+  nodeLayout = {}; drawBlocks({}); autoLayout(); renderStageBar(); renderTrainFwOptions();
+  const st = $('blockStatus'); st.textContent = '✓ 已撤销上一步修改并重新布局'; st.className = 'status ok';
 }
 
 /* ================= 启动 ================= */
@@ -3008,6 +3177,7 @@ function loadAgentSpec() {
   RECIPES = rs.recipes; MODULES = ms.modules;
   FRAMEWORKS = rs.frameworks || {}; CLASSIC = rs.classic || [];
   LAYERS = (ls && ls.layers) || []; PRESETS = (ls && ls.presets) || {};
+  fillChainAttackOptions();
   const def = await api('/api/defaults');
   if (def && def.ok && def.dataset_root) {
     $('dsPath').value = def.dataset_root;      // 逐台探测命中的数据集根
